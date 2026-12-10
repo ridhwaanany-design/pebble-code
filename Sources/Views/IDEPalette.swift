@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 /// Colours for the whole IDE (window, sidebar, panels, cards, text), matched to the editor theme.
-/// The Xcode themes return nil and keep the native system look.
+/// The Xcode themes have none and keep the native system look.
 struct IDEPalette: Equatable {
     var window: Color       // toolbar / window background
     var sidebar: Color      // navigator
@@ -14,30 +14,10 @@ struct IDEPalette: Equatable {
     var accent: Color
     var nsWindow: NSColor
 
-    private static func c(_ v: UInt32) -> Color { Color(nsColor: EditorTheme.hex(v)) }
+    var isDark: Bool = true
 
-    static func current(theme: String) -> IDEPalette? {
-        switch theme {
-        case "retro":
-            return IDEPalette(window: c(0x282828), sidebar: c(0x282828), panel: c(0x2C2A29), surface: c(0x2C2A29),
-                              card: c(0x3C3836), separator: c(0x504945), text: c(0xEBDBB2), accent: c(0xD65D0E),
-                              nsWindow: EditorTheme.hex(0x282828))
-        case "phosphor":
-            return IDEPalette(window: c(0x030703), sidebar: c(0x030703), panel: c(0x061008), surface: c(0x061008),
-                              card: c(0x0C1F10), separator: c(0x14401E), text: c(0x39FF6A), accent: c(0x2FBF5A),
-                              nsWindow: EditorTheme.hex(0x030703))
-        case "amber":
-            return IDEPalette(window: c(0x080501), sidebar: c(0x080501), panel: c(0x120B03), surface: c(0x120B03),
-                              card: c(0x22160A), separator: c(0x3A2806), text: c(0xFFB000), accent: c(0xD98A00),
-                              nsWindow: EditorTheme.hex(0x080501))
-        case "turbo":
-            return IDEPalette(window: c(0x00007A), sidebar: c(0x00007A), panel: c(0x000090), surface: c(0x000090),
-                              card: c(0x0000C0), separator: c(0x5555FF), text: c(0xFFFFFF), accent: c(0x00AAAA),
-                              nsWindow: EditorTheme.hex(0x00007A))
-        default:
-            return nil
-        }
-    }
+    /// The window colours of a theme, or nil for the native look. Themes live in `ThemeLibrary`.
+    static func current(theme: String) -> IDEPalette? { ThemeLibrary.theme(theme).palette }
 }
 
 private struct IDEPaletteKey: EnvironmentKey { static let defaultValue: IDEPalette? = nil }
@@ -75,7 +55,30 @@ struct ChromeBackground<Fallback: ShapeStyle>: ViewModifier {
     }
 }
 
+/// A one-pixel line in the theme's separator colour that runs into the safe area, so it meets the
+/// window edge and the lines of the panes next to it instead of stopping short.
+struct PaneLine: View {
+    enum Axis { case horizontal, vertical }
+    var axis: Axis = .horizontal
+    @Environment(\.idePalette) private var palette
+
+    var body: some View {
+        Rectangle()
+            .fill(palette?.separator ?? Color(nsColor: .separatorColor))
+            .frame(width: axis == .vertical ? 1 : nil, height: axis == .horizontal ? 1 : nil)
+            .ignoresSafeArea()
+    }
+}
+
 extension View {
+    /// Draws the pane's edge on one side, full height, so the horizontal lines of the panes beside it
+    /// end at a line rather than in empty space.
+    func paneEdge(_ edge: HorizontalEdge) -> some View {
+        overlay(alignment: edge == .leading ? .leading : .trailing) {
+            PaneLine(axis: .vertical).allowsHitTesting(false)
+        }
+    }
+
     func chrome<S: ShapeStyle>(_ role: ChromeRole, fallback: S, cornerRadius: CGFloat = 0) -> some View {
         modifier(ChromeBackground(role: role, fallback: fallback, cornerRadius: cornerRadius))
     }
@@ -85,7 +88,7 @@ extension View {
         self.environment(\.idePalette, palette)
             .tint(palette?.accent)
             .foregroundStyle(palette.map { AnyShapeStyle($0.text) } ?? AnyShapeStyle(.primary))
-            .preferredColorScheme(palette == nil ? nil : .dark)
+            .preferredColorScheme(palette.map { $0.isDark ? .dark : .light })
             .background(WindowAccessor { window in
                 window.backgroundColor = palette?.nsWindow ?? .windowBackgroundColor
             })

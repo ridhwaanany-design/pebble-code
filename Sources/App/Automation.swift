@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 
 /// Test hook: drives the IDE through distributed notifications so it can be exercised and screenshotted
 /// from a script. Only active when launched with PEBBLECODE_AUTOMATION=1.
@@ -26,6 +27,22 @@ enum Automation {
         let window = NSApp.windows.first { $0.isVisible && $0.canBecomeMain && focusedEditor($0) != nil }
             ?? NSApp.windows.first { $0.isVisible && $0.canBecomeMain }
         switch action {
+        case "time":
+            // time|<action>|<arg>: runs the action, waits until the window has redrawn, and appends
+            // "<action> <ms>" to $TMPDIR/pebblecode-timing.txt.
+            let start = CACurrentMediaTime()
+            handle(arg)
+            DispatchQueue.main.async {
+                DispatchQueue.main.async {
+                    window?.contentView?.layoutSubtreeIfNeeded()
+                    window?.displayIfNeeded()
+                    let ms = (CACurrentMediaTime() - start) * 1000
+                    let line = String(format: "%@ %.1f\n", arg, ms)
+                    let url = FileManager.default.temporaryDirectory.appendingPathComponent("pebblecode-timing.txt")
+                    if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(line.data(using: .utf8)!); try? h.close() }
+                    else { try? line.write(to: url, atomically: true, encoding: .utf8) }
+                }
+            }
         case "open": ws.openProject(URL(fileURLWithPath: arg))
         case "close": Task { await ws.closeProject() }
         case "openfile": ws.open(URL(fileURLWithPath: arg))
@@ -51,7 +68,8 @@ enum Automation {
         case "relaunch": ws.relaunch()
         case "button":
             let map: [String: VNCClient.Button] = ["back": .back, "up": .up, "select": .select, "down": .down]
-            if let b = map[arg] { ws.vnc.press(b) }
+            // Through the watch view, so the button on screen animates as if clicked.
+            if map[arg] != nil { NotificationCenter.default.post(name: .pressWatchButton, object: arg) }
         case "panel":
             switch arg {
             case "debug-on": ws.showDebugArea = true
@@ -77,6 +95,22 @@ enum Automation {
             }
             if let main = NSApp.mainMenu, let (menu, i) = find(main) { menu.performActionForItem(at: i) }
         case "type": focusedEditor(window)?.insertText(arg, replacementRange: focusedEditor(window)!.selectedRange())
+        case "hover":   // line:column (1-based), as if the pointer rested on that character
+            let p = arg.split(separator: ":").compactMap { Int($0) }
+            if p.count == 2, let tv = focusedEditor(window), tv.lineStarts.indices.contains(p[0] - 1) {
+                let idx = tv.lineStarts[p[0] - 1] + p[1] - 1
+                let ns = tv.string as NSString
+                var s = idx, e = idx
+                func isWord(_ c: unichar) -> Bool { (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 }
+                while s > 0, isWord(ns.character(at: s - 1)) { s -= 1 }
+                while e < ns.length, isWord(ns.character(at: e)) { e += 1 }
+                if e > s { tv.hoverOver(NSRange(location: s, length: e - s)) }
+            }
+        case "geometry":   // writes the editor's layout to the timing log, for layout bugs
+            if let tv = focusedEditor(window), let sv = tv.enclosingScrollView {
+                let ruler = sv.verticalRulerView
+                PerfLog.note("geometry scroll=\(sv.frame) clip=\(sv.contentView.frame) clipBounds=\(sv.contentView.bounds) insets=\(sv.contentInsets) auto=\(sv.automaticallyAdjustsContentInsets) ruler=\(ruler?.frame ?? .zero) rulerThickness=\(ruler?.ruleThickness ?? 0) tv=\(tv.frame) origin=\(tv.textContainerOrigin)", since: CACurrentMediaTime())
+            }
         case "complete": focusedEditor(window)?.triggerCompletion(force: true)
         case "consolefilter": ws.consoleFilter = arg
         case "clearconsole": ws.clearConsole()
@@ -169,5 +203,16 @@ enum Automation {
                                            charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code) else { continue }
             tv.keyDown(with: e)
         }
+    }
+}
+
+/// Timings for the automation's performance checks; a no-op unless PEBBLECODE_AUTOMATION=1.
+enum PerfLog {
+    static let enabled = ProcessInfo.processInfo.environment["PEBBLECODE_AUTOMATION"] == "1"
+    static func note(_ what: String, since start: CFTimeInterval) {
+        guard enabled else { return }
+        let line = String(format: "  %@ %.1f\n", what, (CACurrentMediaTime() - start) * 1000)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("pebblecode-timing.txt")
+        if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(line.data(using: .utf8)!); try? h.close() }
     }
 }

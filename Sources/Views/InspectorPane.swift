@@ -14,6 +14,7 @@ struct InspectorPane: View {
         }
         .scrollIndicators(.automatic)
         .chrome(.surface, fallback: Color.clear)
+        .paneEdge(.leading)
     }
 }
 
@@ -72,6 +73,10 @@ struct WatchCanvas: View {
                 .onKeyPress(.rightArrow) { press(.select); return .handled }
                 .onKeyPress(.leftArrow) { press(.back); return .handled }
                 .onTapGesture { focused = true }
+                .onReceive(NotificationCenter.default.publisher(for: .pressWatchButton)) { note in
+                    let map: [String: VNCClient.Button] = ["back": .back, "up": .up, "select": .select, "down": .down]
+                    if let name = note.object as? String, let b = map[name] { press(b) }
+                }
             controls
         }
         .padding(12)
@@ -131,6 +136,17 @@ struct WatchCanvas: View {
                 .offset(y: platform.isRound ? 0 : -6 * zoom)
 
             // Buttons
+            if platform.isRound {
+                // On a round case the buttons sit on the circle, fanned around 3 o'clock like the real
+                // watch, each turned to follow the edge, so none of them floats off the case.
+                let r = bodySize.width / 2 + 0.5 * zoom
+                ZStack {
+                    roundButton(.back, angle: 180, radius: r)
+                    roundButton(.up, angle: -36, radius: r)
+                    roundButton(.select, angle: 0, radius: r)
+                    roundButton(.down, angle: 36, radius: r)
+                }
+            } else {
             HStack {
                 sideButton(.back).scaleEffect(zoom).offset(x: -4 * zoom)
                 Spacer()
@@ -142,9 +158,19 @@ struct WatchCanvas: View {
                 .offset(x: 4 * zoom)
             }
             .frame(width: bodySize.width + 8 * zoom)
-            .offset(y: platform.isRound ? 0 : -6 * zoom)
+            .offset(y: -6 * zoom)
+            }
         }
         .frame(width: bodySize.width + 14 * zoom, height: bodySize.height)
+    }
+
+    /// A button on a round case, `angle` degrees clockwise from 3 o'clock.
+    private func roundButton(_ b: VNCClient.Button, angle: Double, radius: CGFloat) -> some View {
+        let rad = angle * .pi / 180
+        return sideButton(b)
+            .scaleEffect(zoom)
+            .rotationEffect(.degrees(b == .back ? 0 : angle))
+            .offset(x: radius * cos(rad), y: radius * sin(rad))
     }
 
     private var screenShape: AnyShape {

@@ -66,6 +66,10 @@ final class ClangdService {
 
     static func handles(_ url: URL) -> Bool { ["c", "h"].contains(url.pathExtension.lowercased()) }
 
+    /// One spelling per file: clangd reports real paths (/private/tmp/…) while the app may hold a
+    /// symlinked one (/tmp/…), and comparing them as-is meant live preview waited forever.
+    static func key(_ url: URL) -> URL { url.resolvingSymlinksInPath().standardizedFileURL }
+
     func start(projectRoot: URL, platform: String) async {
         stop()
         root = projectRoot
@@ -216,12 +220,19 @@ final class ClangdService {
         guard ready else { return true }
         return urls.filter(Self.handles).allSatisfy { url in
             guard let sent = versions[url] else { return true }
-            return (diagnosedVersions[url.standardizedFileURL] ?? 0) >= sent
+            return (diagnosedVersions[Self.key(url)] ?? 0) >= sent
         }
     }
 
+    /// For the automation's timing log: each file's sent and diagnosed version.
+    func staleness(_ urls: [URL]) -> String {
+        urls.filter(Self.handles).map { u in
+            "\(u.path) sent=\(versions[u].map(String.init) ?? "-") seen=\(diagnosedVersions[Self.key(u)].map(String.init) ?? "-")"
+        }.joined(separator: "; ") + " | known: " + diagnosedVersions.keys.map(\.path).joined(separator: ",")
+    }
+
     /// Waits (up to `timeout`) for clangd to catch up with the latest edits.
-    func waitUntilCurrent(_ urls: [URL], timeout: TimeInterval = 4) async {
+    func waitUntilCurrent(_ urls: [URL], timeout: TimeInterval = 2) async {
         let deadline = Date().addingTimeInterval(timeout)
         while !isCurrent(urls), Date() < deadline {
             try? await Task.sleep(for: .milliseconds(100))
@@ -318,9 +329,9 @@ final class ClangdService {
         guard method == "textDocument/publishDiagnostics",
               let uri = params["uri"] as? String, let url = URL(string: uri) else { return }
         if let v = params["version"] as? Int {
-            let key = url.standardizedFileURL
+            let key = Self.key(url)
             // Ignore results for text that has since changed; a newer publish is on its way.
-            if let latest = versions.first(where: { $0.key.standardizedFileURL == key })?.value, v < latest { return }
+            if let latest = versions.first(where: { Self.key($0.key) == key })?.value, v < latest { return }
             diagnosedVersions[key] = v
         }
         let raw = params["diagnostics"] as? [[String: Any]] ?? []

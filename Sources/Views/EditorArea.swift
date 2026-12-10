@@ -10,7 +10,12 @@ struct EditorArea: View {
                 TabBar()
                 Divider()
             }
-            if let doc = workspace.currentDocument {
+            if let doc = workspace.currentDocument, doc.isImage {
+                JumpBar(document: doc)
+                Divider()
+                ImageViewer(document: doc)
+                    .id(doc.url)   // a fresh viewer (image, zoom) per file
+            } else if let doc = workspace.currentDocument {
                 JumpBar(document: doc)
                 Divider()
                 EditorView(workspace: workspace, debugger: workspace.debugger, document: doc) { s in

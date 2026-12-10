@@ -430,6 +430,9 @@ final class VimEngine {
             }
             let before = ns.copy() as! NSString   // a snapshot: tv.string bridges to the live storage
             undoHint = nil
+            // NSUndoManager raises (and the app aborts) if undo runs with a nested group still open,
+            // e.g. keys arriving faster than the run loop closes the typing group. Close them first.
+            while um.groupingLevel > 1 { um.endUndoGrouping() }
             if redo { um.redo() } else { um.undo() }
             // The cursor goes to the first changed line, at the column it had before the change
             // when that was on this line (Vim's u_undoredo()).

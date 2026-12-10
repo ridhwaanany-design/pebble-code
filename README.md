@@ -2,18 +2,37 @@
 
 <h1 align="center">Pebble Code</h1>
 
-<p align="center">A small native Mac IDE for hand‑crafting Pebble watchfaces.</p>
+<p align="center">A Mac app for making Pebble watchfaces.</p>
 
 <p align="center"><a href="https://ridhwaanany-design.github.io/pebble-code/">Website</a></p>
 
 <p align="center"><img src="docs/screenshot.png" alt="Pebble Code editing a watchface with the live watch preview and stats"></p>
 
-Pebble Code is for writing a watchface yourself, line by line, and having fun doing it. It isn't built for AI agents to drive. It's the tool I wanted for sitting down with C, a Pebble Time 2 and an evening: an editor, the watch right next to it, and a debugger when something goes wrong.
+Pebble Code is a Mac app for making Pebble watchfaces. You write your code on the left, and the watch runs on the right and updates as you type. It also has a debugger, the SDK docs, and shows how much memory and battery your watchface uses.
+
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ridhwaanany-design/pebble-code/main/install.sh | bash
+```
+
+This puts Pebble Code in /Applications and installs the Pebble SDK if you don't have it (it uses Homebrew for that). macOS 15 or later.
+
+## Set it up with your own agent
+
+Point Claude Code, Codex or any coding agent at [AGENTS.md](AGENTS.md):
+
+> Read https://github.com/ridhwaanany-design/pebble-code/blob/main/AGENTS.md and set up Pebble Code for me.
+
+It installs everything, gets a watchface running in the IDE, and then changes the IDE however you ask: themes, shortcuts, layout.
 
 ## What's in it
 
-- **Editor**: Xcode's Default Dark and Light themes plus retro ones, Vim key bindings (counts, operators, text objects, visual mode, `.`, `:s`), and live errors from clangd for C. Typing stays instant in large files.
+- **Editor**: Vim key bindings (counts, operators, text objects, visual mode, `.`, `:s`), and live errors from clangd for C. Typing stays instant in large files.
 - **Autocomplete that explains**: every Pebble SDK function with its full signature and return type, and a panel beside the list with its description, what each parameter means, the return value and any warnings from the docs. After you type `(` a hint shows the signature with the argument you're on highlighted, and follows you through nested calls. JavaScript gets completion for the Pebble and Alloy APIs.
+- **Hover for definitions**: rest the pointer on any SDK type or function to see its declaration from the SDK headers (a struct's fields, an enum's values) and what the docs say about it.
+- **Themes**: Xcode's own look by default, plus Midnight, Paper, Retro, Phosphor (green CRT), Amber, Turbo (blue DOS) and Classic Mac. Pick one in Settings or Editor ▸ Theme; the whole window changes with it.
+- **Images**: PNG, JPEG, GIF (animated), WebP, HEIC, TIFF, BMP, ICO, SVG and PDF open in the editor, pixel-sharp when zoomed, with transparency shown as a checkerboard.
 - **Live watch**: the emulator's screen sits beside your code and updates as you type. Click the side buttons, or use the arrow keys, to press Back, Up, Select and Down. Choose Full Screen from the preview's ⋯ menu (⌥⌘F) to see the watch large, pixel for pixel.
 - **Debugger**: click a line number to set a breakpoint. Step over, into and out, browse the call stack, expand structs, add watch expressions, and hover a variable to see its value.
 - **Live stats**: heap use read from the running app, CPU time sampled from the emulator, redraws per minute, an energy‑impact rating, the functions using the most CPU, and app size against the platform's limits.
@@ -23,7 +42,7 @@ Pebble Code is for writing a watchface yourself, line by line, and having fun do
 <p align="center"><img src="docs/debugger.png" alt="Paused at a breakpoint with the call stack and variables"></p>
 <p align="center"><img src="docs/documentation.png" alt="The offline SDK documentation"></p>
 
-## Requirements
+## Build from source
 
 - macOS 15 or later, Apple silicon or Intel
 - Xcode 26 and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`)

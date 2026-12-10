@@ -46,14 +46,15 @@ struct NavigatorView: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 4)
-            Divider()
+            PaneLine()
             switch tab {
             case .project: ProjectNavigator()
             case .issues: IssueNavigator()
             case .breakpoints: BreakpointNavigator()
             }
         }
-        .chrome(.sidebar, fallback: Color.clear)
+        // No fill of our own: on macOS 26 the sidebar is a floating glass panel inset from the window
+        // edges, and painting the column hid the panel and left only fragments of its outline.
         .scrollContentBackground(palette == nil ? .automatic : .hidden)
     }
 
@@ -152,10 +153,11 @@ struct FileIcon: View {
         case "h": return ("h.square.fill", .purple)
         case "js", "mjs": return ("curlybraces.square.fill", .yellow)
         case "json": return ("curlybraces", .gray)
-        case "png", "pdc", "gif": return ("photo", .teal)
+        case "pdc": return ("photo", .teal)
         case "md": return ("doc.richtext", .gray)
         case "ttf", "otf": return ("textformat", .pink)
         default:
+            if EditorDocument.isImage(url) { return ("photo", .teal) }
             return url.lastPathComponent == "wscript" ? ("hammer.fill", .gray) : ("doc", .gray)
         }
     }

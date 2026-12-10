@@ -8,6 +8,10 @@ struct EditorView: NSViewRepresentable {
     @ObservedObject var debugger: GDBSession
     let document: EditorDocument
     @Environment(\.colorScheme) private var colorScheme
+    // Read so SwiftUI updates the editor the moment the theme or font size changes, not on the next
+    // unrelated redraw.
+    @AppStorage("editorTheme") private var themeID = ThemeLibrary.defaultID
+    @AppStorage("editorFontSize") private var fontSize = 13.0
     var onStatus: (EditorStatus) -> Void
 
     func makeCoordinator() -> EditorCoordinator { EditorCoordinator(workspace: workspace) }
@@ -30,10 +34,13 @@ struct EditorView: NSViewRepresentable {
         c.onStatus = onStatus
         c.show(document)
         guard let tv = c.textView(for: document) else { return }
-        let theme = EditorTheme.current(for: nsView.effectiveAppearance)
+        let resolved = ThemeLibrary.resolved(ThemeLibrary.current, appearance: nsView.effectiveAppearance)
+        let theme = resolved.editor
         (nsView as? EditorContainerView)?.scanlines = theme.scanlines
-        if tv.theme.background != theme.background || c.lastFontSize != EditorTheme.fontSize {
-            c.lastFontSize = EditorTheme.fontSize
+        // By id, not colour: Xcode Light and Classic Mac share a white background.
+        let look = "\(resolved.id)@\(EditorTheme.fontSize)"
+        if c.themeIDs[document.url] != look {
+            c.themeIDs[document.url] = look
             tv.theme = theme
         }
         if c.appliedRevision[document.url, default: 0] != document.diskRevision {
@@ -56,7 +63,7 @@ struct EditorView: NSViewRepresentable {
             c.lastNavigation = nav.token
             DispatchQueue.main.async { c.go(to: nav.line, in: tv) }
         }
-        _ = colorScheme
+        _ = (colorScheme, themeID, fontSize)
     }
 }
 
@@ -71,6 +78,17 @@ struct EditorStatus: Equatable {
 
 final class EditorContainerView: NSView {
     override var isFlipped: Bool { true }
+    override init(frame: NSRect) { super.init(frame: frame); clipsToBounds = true }
+    /// The scroll view lays the gutter and text out side by side in tile(); doing it on every resize
+    /// keeps the text from ending up under the gutter when the window changes size while opening.
+    override func layout() {
+        super.layout()
+        guard let sv = current as? NSScrollView else { return }
+        sv.tile()
+        sv.contentView.scroll(to: sv.contentView.bounds.origin)   // re-applies the gutter offset
+        sv.reflectScrolledClipView(sv.contentView)
+    }
+    required init?(coder: NSCoder) { super.init(coder: coder); clipsToBounds = true }
     private let scanlineView = ScanlineView()
     var current: NSView? {
         didSet {
@@ -119,7 +137,8 @@ final class EditorCoordinator: NSObject, CodeTextViewHost {
     private var shown: URL?
     var lastNavigation: UUID?
     var appliedRevision: [URL: Int] = [:]
-    var lastFontSize: CGFloat = 0
+    /// The theme and font size each file's text view was last styled with.
+    var themeIDs: [URL: String] = [:]
     var onStatus: ((EditorStatus) -> Void)?
 
     init(workspace: Workspace) {
@@ -164,7 +183,9 @@ final class EditorCoordinator: NSObject, CodeTextViewHost {
             tv.language = doc.language
             tv.host = self
             tv.isEditable = !doc.isReadOnly
-            tv.theme = EditorTheme.current(for: container?.effectiveAppearance)
+            let resolved = ThemeLibrary.resolved(ThemeLibrary.current, appearance: container?.effectiveAppearance)
+            tv.theme = resolved.editor
+            themeIDs[doc.url] = "\(resolved.id)@\(EditorTheme.fontSize)"   // so updateNSView doesn't colour it twice
             tv.setText(doc.savedText)
             doc.textProvider = { [weak tv] in tv?.string ?? "" }
             pair = (scroll, tv)
@@ -237,6 +258,48 @@ final class EditorCoordinator: NSObject, CodeTextViewHost {
                 NSSound.beep()
             }
         }
+    }
+
+    func textView(_ view: CodeTextView, hoverFor word: String, line: Int, character: Int) async -> HoverInfo? {
+        guard let url = views.first(where: { $0.value.1 === view })?.key else { return nil }
+        let docs = DocsStore.shared
+        let symbol = docs.symbols(named: word).first { $0.kind != "group" }
+        var info = HoverInfo(name: word, kind: symbol?.kind ?? "", brief: symbol?.brief ?? "",
+                             platforms: symbol?.platforms ?? [], fromSDK: symbol != nil)
+        if let (target, l) = await workspace.clangd.definition(url, line: line, character: character),
+           let decl = HoverController.declaration(in: target, line: l) {
+            info.declaration = decl
+            info.location = "\(target.lastPathComponent):\(l)"
+            // GRect, GPoint, GSize… are macros and types; in a declaration you mean the type.
+            if decl.hasPrefix("#define"), docs.symbols(named: word).contains(where: { ["struct", "typedef"].contains($0.kind) }),
+               let (def, defLine) = HoverController.structDefinition(named: word, in: target) {
+                info.declaration = def
+                info.location = "\(target.lastPathComponent):\(defLine)"
+                info.kind = "struct"
+                if let s = docs.symbols(named: word).first(where: { ["struct", "typedef"].contains($0.kind) }), !s.brief.isEmpty {
+                    info.brief = s.brief
+                }
+            }
+            let inProject = workspace.projectURL.map { target.path.hasPrefix($0.path + "/") } ?? false
+            info.fromSDK = !inProject
+            if info.kind.isEmpty { info.kind = Self.kind(of: decl) }
+        } else if let symbol {
+            info.declaration = symbol.signature
+        }
+        // Keywords, locals and the like: nothing worth a card.
+        guard !info.declaration.isEmpty || !info.brief.isEmpty else { return nil }
+        if info.declaration == word { return nil }
+        return info
+    }
+
+    private static func kind(of decl: String) -> String {
+        let d = decl.trimmingCharacters(in: .whitespaces)
+        if d.hasPrefix("#define") { return "macro" }
+        if d.hasPrefix("typedef") { return d.contains("enum") ? "enum" : (d.contains("struct") ? "struct" : "typedef") }
+        if d.hasPrefix("struct") { return "struct" }
+        if d.hasPrefix("enum") { return "enum" }
+        if d.contains("(") { return "function" }
+        return "variable"
     }
 
     func textView(_ view: CodeTextView, evaluate expression: String) async -> String? {

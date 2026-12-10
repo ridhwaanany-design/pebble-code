@@ -1,0 +1,18 @@
+{
+  "name": "hello",
+  "author": "Pebble Code",
+  "version": "1.0.0",
+  "keywords": ["pebble-app"],
+  "private": true,
+  "dependencies": {},
+  "pebble": {
+    "displayName": "Hello",
+    "uuid": "2f0c6a3e-5b1d-4c7a-9e2f-8d4b6a1c3e57",
+    "sdkVersion": "3",
+    "enableMultiJS": false,
+    "targetPlatforms": ["emery", "gabbro", "basalt", "chalk", "diorite"],
+    "watchapp": { "watchface": true },
+    "messageKeys": ["dummy"],
+    "resources": { "media": [] }
+  }
+}

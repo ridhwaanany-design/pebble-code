@@ -60,14 +60,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
+    /// `open -a "Pebble Code" <folder>`, a folder dropped on the Dock icon, or a file inside a project:
+    /// opens the enclosing Pebble project (the folder with package.json), then the file.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let url = urls.first?.standardizedFileURL else { return }
+        var dir = url
+        var isDir: ObjCBool = false
+        if !(FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue) {
+            dir = url.deletingLastPathComponent()
+        }
+        while dir.path != "/" && !FileManager.default.fileExists(atPath: dir.appendingPathComponent("package.json").path) {
+            dir = dir.deletingLastPathComponent()
+        }
+        guard dir.path != "/" else { return }
+        MainActor.assumeIsolated {
+            let ws = Workspace.shared
+            if ws.projectURL?.standardizedFileURL != dir { ws.openProject(dir) }
+            if url != dir, !isDir.boolValue { ws.open(url) }
+        }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
-        MainActor.assumeIsolated { Workspace.shared.shutdown() }
+        // Like Xcode: quitting keeps your edits instead of dropping unsaved files.
+        MainActor.assumeIsolated {
+            Workspace.shared.saveAll()
+            Workspace.shared.shutdown()
+        }
     }
 }
 
 struct PebbleCodeCommands: Commands {
     @ObservedObject var workspace: Workspace
     @AppStorage("vimMode") private var vimMode = true
+    @AppStorage("editorTheme") private var themeID = ThemeLibrary.defaultID
     @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
@@ -164,6 +189,15 @@ struct PebbleCodeCommands: Commands {
         CommandMenu("Editor") {
             Toggle("Vim Mode", isOn: $vimMode)
                 .keyboardShortcut("v", modifiers: [.command, .option, .shift])
+            Picker("Theme", selection: $themeID) {
+                ForEach(IDETheme.Family.allCases, id: \.self) { family in
+                    Section(family.rawValue) {
+                        ForEach(ThemeLibrary.all.filter { $0.family == family }) { t in
+                            Text(t.followsSystem ? "Xcode (Match System)" : t.name).tag(t.id)
+                        }
+                    }
+                }
+            }
             Divider()
             Button("Jump to Definition") { NotificationCenter.default.post(name: .jumpToDefinition, object: nil) }
                 .keyboardShortcut("j", modifiers: [.command, .control])
@@ -194,4 +228,6 @@ extension Notification.Name {
     static let toggleBreakpointAtCursor = Notification.Name("PebbleCodeToggleBreakpoint")
     static let jumpToDefinition = Notification.Name("PebbleCodeJumpToDefinition")
     static let showCompletions = Notification.Name("PebbleCodeShowCompletions")
+    /// Presses a watch button through the preview (object: "up", "down", "select" or "back").
+    static let pressWatchButton = Notification.Name("PebbleCodePressWatchButton")
 }

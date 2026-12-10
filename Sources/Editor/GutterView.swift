@@ -10,6 +10,9 @@ final class GutterView: NSRulerView {
         super.init(scrollView: scrollView, orientation: .verticalRuler)
         clientView = textView
         ruleThickness = 52
+        // Since macOS 14 views don't clip their drawing by default: without this, the number of a
+        // line scrolled half out of view is drawn over the jump bar above the editor.
+        clipsToBounds = true
         NotificationCenter.default.addObserver(self, selector: #selector(redraw), name: NSView.boundsDidChangeNotification,
                                                object: scrollView.contentView)
         scrollView.contentView.postsBoundsChangedNotifications = true
@@ -32,7 +35,15 @@ final class GutterView: NSRulerView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let tv = textView else { return }
-        if ruleThickness != requiredThickness { ruleThickness = requiredThickness }
+        if ruleThickness != requiredThickness {
+            ruleThickness = requiredThickness
+            // Re-tile, or the text keeps its old position and slides under the wider gutter.
+            DispatchQueue.main.async { [weak self] in
+                guard let sv = self?.scrollView else { return }
+                sv.tile()
+                sv.contentView.scroll(to: sv.contentView.bounds.origin)
+            }
+        }
         tv.theme.background.setFill()
         bounds.fill()
 

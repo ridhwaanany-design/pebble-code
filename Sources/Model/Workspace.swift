@@ -1,6 +1,8 @@
 import Foundation
+import UniformTypeIdentifiers
 import Combine
 import AppKit
+import QuartzCore
 
 enum Language {
     case c, javascript, json, plain
@@ -34,11 +36,24 @@ final class EditorDocument: ObservableObject, Identifiable, Equatable {
     /// The file's encoding; non-UTF-8 files are read as Windows-1252/Latin-1 and saved back the same way.
     private(set) var encoding: String.Encoding = .utf8
 
+    /// Images open in the image viewer: never decoded as text, never written.
+    let isImage: Bool
+
+    static func isImage(_ url: URL) -> Bool {
+        let ext = url.pathExtension.lowercased()
+        if ["pdf", "svg", "ico", "icns", "webp", "heic", "heif", "avif"].contains(ext) { return true }
+        return UTType(filenameExtension: ext)?.conforms(to: .image) ?? false
+    }
+
     init(url: URL, readOnly: Bool = false) {
         self.url = url
         self.language = Language(url: url)
+        self.isImage = Self.isImage(url)
         var readOnly = readOnly
-        if let text = try? String(contentsOf: url, encoding: .utf8) {
+        if isImage {
+            self.savedText = ""
+            readOnly = true
+        } else if let text = try? String(contentsOf: url, encoding: .utf8) {
             self.savedText = text
         } else if let data = try? Data(contentsOf: url),
                   let text = String(data: data, encoding: .windowsCP1252) ?? String(data: data, encoding: .isoLatin1) {
@@ -67,6 +82,11 @@ final class EditorDocument: ObservableObject, Identifiable, Equatable {
 
     /// Takes the file's current contents from disk.
     func reloadFromDisk() {
+        if isImage {
+            diskDate = Self.modificationDate(url)
+            diskRevision += 1
+            return
+        }
         guard let text = try? String(contentsOf: url, encoding: encoding) else { return }
         diskDate = Self.modificationDate(url)
         guard text != self.text else { savedText = text; isDirty = false; return }
@@ -134,8 +154,19 @@ final class Workspace: ObservableObject {
     @Published var navigationRequest: (url: URL, line: Int, token: UUID)?
     @Published var breakpoints: [URL: Set<Int>] = [:]
     @Published var breakpointsActive = true
-    @Published private(set) var buildDiagnostics: [URL: [Diagnostic]] = [:]
-    @Published private(set) var liveDiagnostics: [URL: [Diagnostic]] = [:]
+    @Published private(set) var buildDiagnostics: [URL: [Diagnostic]] = [:] { didSet { diagCache.removeAll() } }
+    @Published private(set) var liveDiagnostics: [URL: [Diagnostic]] = [:] { didSet { diagCache.removeAll() } }
+
+    /// Merged diagnostics per file and the totals, computed once per change instead of on every redraw:
+    /// the toolbar and every sidebar row read them, and a file can have thousands of warnings.
+    private struct DiagCache {
+        var perFile: [URL: [Diagnostic]] = [:]
+        var all: [Diagnostic]?
+        var errors = 0, warnings = 0
+        var showWarnings = false
+        mutating func removeAll() { perFile = [:]; all = nil }
+    }
+    private var diagCache = DiagCache()
 
     // Run
     @Published private(set) var phase: RunPhase = .idle
@@ -329,7 +360,7 @@ final class Workspace: ObservableObject {
         let doc = EditorDocument(url: url, readOnly: readOnly)
         openDocuments.append(doc)
         currentDocument = doc
-        clangd.open(url, text: doc.text)
+        if !doc.isImage { clangd.open(url, text: doc.text) }
     }
 
     func close(_ doc: EditorDocument) {
@@ -389,17 +420,32 @@ final class Workspace: ObservableObject {
     /// Warnings are hidden unless turned on in Settings: only errors that break the build are shown.
     static var showWarnings: Bool { UserDefaults.standard.bool(forKey: "showWarnings") }
 
-    func diagnostics(for url: URL) -> [Diagnostic] {
-        let all = (buildDiagnostics[url] ?? []) + (liveDiagnostics[url] ?? []).filter { live in
-            !(buildDiagnostics[url] ?? []).contains { $0.line == live.line }
-        }
-        return Self.showWarnings ? all : all.filter { $0.severity == .error }
+    private func checkWarningSetting() {
+        let show = Self.showWarnings
+        if diagCache.showWarnings != show { diagCache.removeAll(); diagCache.showWarnings = show }
     }
 
-    var errorCount: Int { allDiagnostics.filter { $0.severity == .error }.count }
-    var warningCount: Int { allDiagnostics.filter { $0.severity == .warning }.count }
+    func diagnostics(for url: URL) -> [Diagnostic] {
+        checkWarningSetting()
+        if let cached = diagCache.perFile[url] { return cached }
+        let build = buildDiagnostics[url] ?? []
+        let buildLines = Set(build.map(\.line))
+        var all = build + (liveDiagnostics[url] ?? []).filter { !buildLines.contains($0.line) }
+        if !diagCache.showWarnings { all.removeAll { $0.severity != .error } }
+        diagCache.perFile[url] = all
+        return all
+    }
+
+    var errorCount: Int { _ = allDiagnostics; return diagCache.errors }
+    var warningCount: Int { _ = allDiagnostics; return diagCache.warnings }
     var allDiagnostics: [Diagnostic] {
-        Set(buildDiagnostics.keys).union(liveDiagnostics.keys).flatMap { diagnostics(for: $0) }
+        checkWarningSetting()
+        if let all = diagCache.all { return all }
+        let all = Set(buildDiagnostics.keys).union(liveDiagnostics.keys).flatMap { diagnostics(for: $0) }
+        diagCache.all = all
+        diagCache.errors = all.reduce(0) { $0 + ($1.severity == .error ? 1 : 0) }
+        diagCache.warnings = all.reduce(0) { $0 + ($1.severity == .warning ? 1 : 0) }
+        return all
     }
 
     func revealFirstIssue() {
@@ -464,11 +510,19 @@ final class Workspace: ObservableObject {
             guard let self, !Task.isCancelled else { return }
             self.flushPendingChanges()
             // Wait until clangd has checked the latest text, so we never build a half-typed line.
+            let t0 = CACurrentMediaTime()
             await self.clangd.waitUntilCurrent(self.openDocuments.map(\.url))
-            guard !Task.isCancelled, self.clangd.isCurrent(self.openDocuments.map(\.url)) else { return }
-            // Don't rebuild while the code has errors clangd already knows about.
-            let liveErrors = self.liveDiagnostics.values.joined().contains { $0.severity == .error }
-            if liveErrors || self.debugger.state == .paused { return }
+            guard !Task.isCancelled else { return }
+            // clangd sometimes never reports on the very latest text; then the compiler decides instead
+            // (a failed build shows its errors and leaves the running app alone) rather than live
+            // preview silently stopping.
+            let current = self.clangd.isCurrent(self.openDocuments.map(\.url))
+            if !current { PerfLog.note("live: clangd behind (\(self.clangd.staleness(self.openDocuments.map(\.url)))), building anyway", since: t0) }
+            // Don't rebuild while the code has errors clangd knows about for the text it has checked.
+            let liveErrors = self.liveDiagnostics.filter { $0.value.contains { $0.severity == .error } }
+            if current, !liveErrors.isEmpty { PerfLog.note("live: errors in \(liveErrors.keys.map(\.lastPathComponent))", since: t0); return }
+            if self.debugger.state == .paused { return }
+            PerfLog.note("live: rebuilding", since: t0)
             self.saveAll()
             self.run(userInitiated: false)
         }

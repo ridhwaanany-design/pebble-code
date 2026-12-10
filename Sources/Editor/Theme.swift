@@ -1,6 +1,6 @@
 import AppKit
 
-/// Xcode's "Default (Dark)" and "Default (Light)" source editor themes.
+/// The colours of the source editor. Each theme in `ThemeLibrary` has one.
 struct EditorTheme {
     var background: NSColor
     var text: NSColor
@@ -115,20 +115,50 @@ struct EditorTheme {
         debugLine: hex(0x00AA00), breakpoint: hex(0xAA0000), breakpointInactive: hex(0xAA0000, 0.4),
         errorLine: hex(0xAA0000, 0.5), warningLine: hex(0xAA5500, 0.5), invisibles: hex(0x5555FF))
 
-    static let retroThemes: Set<String> = ["phosphor", "amber", "turbo"]
+    // MARK: Modern themes
 
-    static var preference: String { UserDefaults.standard.string(forKey: "editorTheme") ?? "system" }
+    /// Deep navy with soft pastel syntax, easy on the eyes at night.
+    static let midnight = EditorTheme(
+        background: hex(0x161B26), text: hex(0xD6DEEB), currentLine: hex(0x1D2433), selection: hex(0x2E3A52),
+        cursor: hex(0x82AAFF), gutterText: hex(0x4B5670), gutterCurrentText: hex(0xC5CEE0),
+        comment: hex(0x637394), docComment: hex(0x7085A8), string: hex(0xC3E88D), character: hex(0xF7C77E),
+        number: hex(0xF78C6C), keyword: hex(0xC792EA), preprocessor: hex(0xFFCB6B), url: hex(0x82AAFF),
+        attribute: hex(0xFFCB6B), typeDeclaration: hex(0xFFCB6B), otherDeclaration: hex(0x82AAFF),
+        projectType: hex(0xFFCB6B), projectFunction: hex(0x82AAFF), otherType: hex(0xF4D58D),
+        otherFunction: hex(0x89DDFF), otherConstant: hex(0xF78C6C),
+        debugLine: hex(0x24412F), breakpoint: hex(0x5A8DEE), breakpointInactive: hex(0x5A8DEE, 0.35),
+        errorLine: hex(0xFF5370, 0.14), warningLine: hex(0xFFCB6B, 0.10), invisibles: hex(0x2E3850))
+
+    /// Warm paper and ink: a light theme with muted, printed-looking colours.
+    static let paper = EditorTheme(
+        background: hex(0xF7F3EA), text: hex(0x2B2A27), currentLine: hex(0xEFE9DC), selection: hex(0xD9E4F0),
+        cursor: hex(0x2B2A27), gutterText: hex(0xB2AA9A), gutterCurrentText: hex(0x4A463F),
+        comment: hex(0x948B7A), docComment: hex(0x8A8170), string: hex(0x3F7A3A), character: hex(0x9A5B12),
+        number: hex(0x9A5B12), keyword: hex(0xA0336B), preprocessor: hex(0x8A4B1D), url: hex(0x2F5F9E),
+        attribute: hex(0x7A5A12), typeDeclaration: hex(0x23638A), otherDeclaration: hex(0x2F5F9E),
+        projectType: hex(0x1F6A6A), projectFunction: hex(0x2F6F5C), otherType: hex(0x5A3D99),
+        otherFunction: hex(0x6B4AA6), otherConstant: hex(0x6B4AA6),
+        debugLine: hex(0xDCEFD6), breakpoint: hex(0x3478F6), breakpointInactive: hex(0x3478F6, 0.35),
+        errorLine: hex(0xD9332B, 0.10), warningLine: hex(0xE0A800, 0.14), invisibles: hex(0xD8D0C0))
+
+    /// Classic 1-bit Macintosh: black ink on white, structure shown with weight and grey instead of colour.
+    static let classicMac = EditorTheme(
+        background: hex(0xFFFFFF), text: hex(0x000000), currentLine: hex(0xF0F0F0), selection: hex(0x000000, 0.18),
+        cursor: hex(0x000000), gutterText: hex(0x9A9A9A), gutterCurrentText: hex(0x000000),
+        comment: hex(0x808080), docComment: hex(0x808080), string: hex(0x404040), character: hex(0x404040),
+        number: hex(0x000000), keyword: hex(0x000000), preprocessor: hex(0x555555), url: hex(0x000000),
+        attribute: hex(0x555555), typeDeclaration: hex(0x000000), otherDeclaration: hex(0x000000),
+        projectType: hex(0x000000), projectFunction: hex(0x000000), otherType: hex(0x000000),
+        otherFunction: hex(0x000000), otherConstant: hex(0x000000),
+        debugLine: hex(0x000000, 0.10), breakpoint: hex(0x000000), breakpointInactive: hex(0x000000, 0.3),
+        errorLine: hex(0x000000, 0.08), warningLine: hex(0x000000, 0.05), invisibles: hex(0xC8C8C8))
+
+    // MARK: Choosing
+
+    static var preference: String { UserDefaults.standard.string(forKey: "editorTheme") ?? ThemeLibrary.defaultID }
 
     static func current(for appearance: NSAppearance?) -> EditorTheme {
-        let pref = preference
-        if pref == "retro" { return .retro }
-        if pref == "phosphor" { return .phosphor }
-        if pref == "amber" { return .amber }
-        if pref == "turbo" { return .turbo }
-        if pref == "dark" { return .dark }
-        if pref == "light" { return .light }
-        let isDark = (appearance ?? NSApp.effectiveAppearance).bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        return isDark ? .dark : .light
+        ThemeLibrary.resolved(ThemeLibrary.current, appearance: appearance).editor
     }
 
     static var fontSize: CGFloat {
@@ -136,21 +166,6 @@ struct EditorTheme {
         return v > 0 ? v : 13
     }
 
-    /// Retro themes use VT323 (a DEC VT320 terminal font, bundled, SIL OFL). It's drawn small for its
-    /// point size, so it's scaled up to match the chosen editor size.
-    private static var retroFont: NSFont? {
-        guard retroThemes.contains(preference) else { return nil }
-        return NSFont(name: "VT323", size: (fontSize * 1.42).rounded())
-    }
-
-    /// The soft Retro theme uses Monaco, the classic Mac monospace font.
-    private static var monaco: NSFont? {
-        preference == "retro" ? NSFont(name: "Monaco", size: fontSize) : nil
-    }
-
-    static var font: NSFont { retroFont ?? monaco ?? NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular) }
-    static var boldFont: NSFont {
-        retroFont ?? monaco.map { NSFontManager.shared.convert($0, toHaveTrait: .boldFontMask) }
-            ?? NSFont.monospacedSystemFont(ofSize: fontSize, weight: .semibold)
-    }
+    static var font: NSFont { ThemeLibrary.current.font.font(size: fontSize, bold: false) }
+    static var boldFont: NSFont { ThemeLibrary.current.font.font(size: fontSize, bold: true) }
 }

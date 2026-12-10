@@ -352,12 +352,15 @@ struct SyntaxHighlighter {
         return false
     }
 
-    func apply(to storage: NSTextStorage, theme: EditorTheme) {
+    /// Colours everything. `fonts: false` leaves the fonts alone (a theme switch that keeps the font),
+    /// which spares the layout manager from measuring every glyph again.
+    func apply(to storage: NSTextStorage, theme: EditorTheme, fonts: Bool = true) {
         let full = NSRange(location: 0, length: storage.length)
         let font = EditorTheme.font
         let bold = EditorTheme.boldFont
         storage.beginEditing()
-        storage.addAttributes([.foregroundColor: theme.text, .font: font], range: full)
+        storage.addAttribute(.foregroundColor, value: theme.text, range: full)
+        if fonts { storage.addAttribute(.font, value: font, range: full) }
         if let glow = theme.glow {
             let shadow = NSShadow()
             shadow.shadowColor = glow
@@ -369,7 +372,7 @@ struct SyntaxHighlighter {
         }
         for (range, kind) in tokens(in: storage.string) where NSMaxRange(range) <= storage.length {
             storage.addAttribute(.foregroundColor, value: color(kind, theme), range: range)
-            if kind == .keyword { storage.addAttribute(.font, value: bold, range: range) }
+            if fonts, kind == .keyword { storage.addAttribute(.font, value: bold, range: range) }
         }
         storage.endEditing()
     }

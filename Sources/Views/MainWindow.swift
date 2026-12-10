@@ -18,7 +18,7 @@ struct MainWindow: View {
             window.minSize = NSSize(width: 760, height: 460)
             let size = NSSize(width: 860, height: 520)
             let frame = NSRect(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2, width: size.width, height: size.height)
-            window.setFrame(frame, display: true, animate: animated)
+            resize(window, to: frame, animated: animated)
         } else {
             window.minSize = NSSize(width: 1100, height: 680)
             var frame = NSRectFromString(UserDefaults.standard.string(forKey: "editorFrame") ?? "")
@@ -26,7 +26,18 @@ struct MainWindow: View {
                 let size = NSSize(width: min(1480, visible.width - 40), height: min(920, visible.height - 40))
                 frame = NSRect(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2, width: size.width, height: size.height)
             }
-            if window.frame.width < 1000 { window.setFrame(frame, display: true, animate: animated) }
+            if window.frame.width < 1000 { resize(window, to: frame, animated: animated) }
+        }
+    }
+
+    /// NSWindow's own animated setFrame blocks the app until the animation ends (up to a second for
+    /// the welcome-to-editor resize); the animator proxy runs it in the background, and briefly.
+    private func resize(_ window: NSWindow, to frame: NSRect, animated: Bool) {
+        guard animated else { window.setFrame(frame, display: true); return }
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.18
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            window.animator().setFrame(frame, display: true)
         }
     }
 
@@ -193,12 +204,12 @@ struct ActivityView: View {
         // No background of our own: the toolbar already draws the capsule (two shapes = double edges).
         .overlay(alignment: .bottom) {
             if workspace.isBusy {
-                ProgressView()
-                    .progressViewStyle(.linear)
-                    .controlSize(.mini)
-                    .padding(.horizontal, 14)
-                    .offset(y: 2)
-                    .tint(.accentColor)
+                // A thin line along the bottom edge of the toolbar's capsule (which is taller than this
+                // view), kept clear of its rounded ends, like Xcode's activity viewer.
+                ActivityBar()
+                    .padding(.horizontal, 18)
+                    .offset(y: 3.5)
+                    .transition(.opacity)
             }
         }
         .animation(.easeInOut(duration: 0.2), value: workspace.phase)
@@ -269,4 +280,26 @@ struct WindowAccessor: NSViewRepresentable {
         return v
     }
     func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+/// Indeterminate progress: a short accent segment sliding along a faint 2 pt track.
+struct ActivityBar: View {
+    var body: some View {
+        TimelineView(.animation) { context in
+            let t = context.date.timeIntervalSinceReferenceDate
+            GeometryReader { g in
+                let w = g.size.width
+                let seg = max(40, w * 0.28)
+                let p = t.truncatingRemainder(dividingBy: 1.3) / 1.3
+                let x = -seg + (w + seg) * (0.5 - cos(p * .pi) / 2)
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.primary.opacity(0.08))
+                    Capsule().fill(Color.accentColor).frame(width: seg).offset(x: x)
+                }
+                .clipShape(Capsule())
+            }
+        }
+        .frame(height: 2)
+        .allowsHitTesting(false)
+    }
 }

@@ -1,0 +1,16 @@
+#!/bin/bash
+# Sends commands to a Pebble Code started with PEBBLECODE_AUTOMATION=1 (see AGENTS.md).
+#   tools/pcctl "open|/path/to/project" "run" "button|up" "snapshot|/tmp/window.png"
+# Commands go out as distributed notifications; set PEBBLECODE_AUTOMATION_CHANNEL on both sides
+# to talk to one particular copy.
+channel="dev.pebblecode.automation${PEBBLECODE_AUTOMATION_CHANNEL:+.$PEBBLECODE_AUTOMATION_CHANNEL}"
+for cmd in "$@"; do
+  /usr/bin/osascript -l JavaScript - "$channel" "$cmd" <<'JS' >/dev/null
+function run(argv) {
+  ObjC.import('Foundation');
+  $.NSDistributedNotificationCenter.defaultCenter
+    .postNotificationNameObjectUserInfoDeliverImmediately(argv[0], argv[1], $(), true);
+}
+JS
+  sleep 0.15
+done

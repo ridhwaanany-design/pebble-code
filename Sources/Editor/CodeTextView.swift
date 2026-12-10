@@ -11,6 +11,7 @@ protocol CodeTextViewHost: AnyObject {
     func textViewVimStatusChanged(_ view: CodeTextView)
     func textView(_ view: CodeTextView, quickHelpFor word: String, at rect: NSRect)
     func textView(_ view: CodeTextView, signatureHelpAt line: Int, character: Int) async -> SignatureHelp?
+    func textView(_ view: CodeTextView, hoverFor word: String, line: Int, character: Int) async -> HoverInfo?
 }
 
 final class CodeTextView: NSTextView {
@@ -32,6 +33,11 @@ final class CodeTextView: NSTextView {
     var autoIndentRange: NSRange?
     let completion = CompletionController()
     let signatureHelp = SignatureHelpController()
+    let hover = HoverController()
+    private var hoverTask: Task<Void, Never>?
+    private var hoverCache: [String: HoverInfo] = [:]
+    /// The word the pointer is resting on and whether a lookup for it is running or done.
+    private var hoverWord: NSRange?
     private var signatureTask: Task<Void, Never>?
     private var lastSignature: SignatureHelp?
     private var completionTask: Task<Void, Never>?
@@ -52,6 +58,7 @@ final class CodeTextView: NSTextView {
         let tv = CodeTextView(frame: .zero, textContainer: container)
         tv.setup()
         let scroll = NSScrollView()
+        scroll.contentView = VerticalOnlyClipView()
         scroll.documentView = tv
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = false
@@ -94,15 +101,28 @@ final class CodeTextView: NSTextView {
     }
 
     func applyTheme() {
+        let t0 = CACurrentMediaTime()
+        defer { PerfLog.note("applyTheme \(lineStarts.count) lines", since: t0) }
         backgroundColor = theme.background
         insertionPointColor = theme.cursor
         selectedTextAttributes = [.backgroundColor: theme.selection]
         typingAttributes = [.font: EditorTheme.font, .foregroundColor: theme.text, .paragraphStyle: paragraphStyle]
         defaultParagraphStyle = paragraphStyle
         enclosingScrollView?.backgroundColor = theme.background
-        highlightNow()
+        let font = EditorTheme.font
+        if font == styledFont {
+            // Same font: only colours change, so keep the fonts, paragraph style and project symbols.
+            guard let storage = textStorage else { return }
+            SyntaxHighlighter(language: language, project: projectSymbols).apply(to: storage, theme: theme, fonts: false)
+        } else {
+            styledFont = font
+            highlightNow()
+        }
         enclosingScrollView?.verticalRulerView?.needsDisplay = true
     }
+
+    /// The font the text was last laid out with.
+    private var styledFont: NSFont?
 
     private var cachedParagraphStyle: (NSFont, NSParagraphStyle)?
     private var paragraphStyle: NSParagraphStyle {
@@ -160,6 +180,7 @@ final class CodeTextView: NSTextView {
     /// Full re-colour (load, theme or language change).
     func highlightNow() {
         guard let storage = textStorage else { return }
+        styledFont = EditorTheme.font
         projectSymbols = language == .c ? SyntaxHighlighter.projectSymbols(storage.string) : nil
         SyntaxHighlighter(language: language, project: projectSymbols).apply(to: storage, theme: theme)
         storage.addAttribute(.paragraphStyle, value: paragraphStyle, range: NSRange(location: 0, length: storage.length))
@@ -393,12 +414,16 @@ final class CodeTextView: NSTextView {
     // undo group can be closed first (undoing with nested groups open raises).
     @objc func undo(_ sender: Any?) {
         vim.suspendInsertUndoGroup()
-        undoManager?.undo()
+        guard let um = undoManager, um.canUndo else { return }
+        while um.groupingLevel > 1 { um.endUndoGrouping() }
+        um.undo()
     }
 
     @objc func redo(_ sender: Any?) {
         vim.suspendInsertUndoGroup()
-        undoManager?.redo()
+        guard let um = undoManager, um.canRedo else { return }
+        while um.groupingLevel > 1 { um.endUndoGrouping() }
+        um.redo()
     }
 
     override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
@@ -424,6 +449,7 @@ final class CodeTextView: NSTextView {
     // MARK: - Keys
 
     override func keyDown(with event: NSEvent) {
+        hideSymbolHover()
         hideDataTip()
         if completion.isVisible {
             let used = completion.handle(event)
@@ -757,6 +783,7 @@ final class CodeTextView: NSTextView {
 
     override func mouseDown(with event: NSEvent) {
         hideDataTip()
+        hideSymbolHover()
         cancelCompletion()
         hideSignatureHelp()
         if event.modifierFlags.contains(.option) {
@@ -787,6 +814,80 @@ final class CodeTextView: NSTextView {
         if vimEnabled { vim.didClick() }
     }
 
+    // MARK: - Symbol hover
+
+    /// The identifier under a point in this view, if the point is really on it (not past a line's end).
+    private func identifier(at point: NSPoint) -> NSRange? {
+        guard let lm = layoutManager, let tc = textContainer, (string as NSString).length > 0 else { return nil }
+        let p = NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
+        var fraction: CGFloat = 0
+        let glyph = lm.glyphIndex(for: p, in: tc, fractionOfDistanceThroughGlyph: &fraction)
+        guard lm.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: tc).insetBy(dx: -1, dy: -1).contains(p) else { return nil }
+        let ns = string as NSString
+        let idx = lm.characterIndexForGlyph(at: glyph)
+        func isWord(_ c: unichar) -> Bool { (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 }
+        guard idx < ns.length, isWord(ns.character(at: idx)) else { return nil }
+        var s = idx, e = idx
+        while s > 0, isWord(ns.character(at: s - 1)) { s -= 1 }
+        while e < ns.length, isWord(ns.character(at: e)) { e += 1 }
+        let first = ns.character(at: s)
+        guard !(first >= 48 && first <= 57) else { return nil }   // a number
+        return NSRange(location: s, length: e - s)
+    }
+
+    private func symbolHover(_ event: NSEvent) {
+        guard language == .c, window?.isKeyWindow == true, !completion.isVisible else { hideSymbolHover(); return }
+        let point = convert(event.locationInWindow, from: nil)
+        guard let word = identifier(at: point) else { hideSymbolHover(); return }
+        hoverOver(word)
+    }
+
+    /// Starts the hover for an identifier (the mouse path, and the automation's "hover" check).
+    func hoverOver(_ word: NSRange) {
+        if word == hoverWord { return }            // still on the same word: leave the card (or the wait) alone
+        hideSymbolHover()
+        hoverWord = word
+        let name = (string as NSString).substring(with: word)
+        let l = line(at: word.location)
+        let character = word.location - lineStarts[l - 1]
+        hoverTask = Task { [weak self] in
+            // A short rest first, so sweeping the pointer across code doesn't flash cards.
+            try? await Task.sleep(for: .milliseconds(name.count > 2 ? 220 : 400))
+            guard let self, !Task.isCancelled, self.hoverWord == word else { return }
+            var info = self.hoverCache[name]
+            if info == nil {
+                info = await self.host?.textView(self, hoverFor: name, line: l - 1, character: character)
+                if let info, info.fromSDK { self.hoverCache[name] = info }
+            }
+            PerfLog.note("hover \(name) -> \(info?.kind ?? "nil") \(info?.location ?? "")", since: CACurrentMediaTime())
+            guard !Task.isCancelled, self.hoverWord == word, let info, let lm = self.layoutManager, let tc = self.textContainer else { return }
+            let rect = lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: word, actualCharacterRange: nil), in: tc)
+                .offsetBy(dx: self.textContainerOrigin.x, dy: self.textContainerOrigin.y)
+            self.hover.textView = self
+            self.hover.show(info, wordRange: word, wordRect: rect, theme: self.theme)
+        }
+    }
+
+    func hideSymbolHover() {
+        hoverTask?.cancel()
+        hoverTask = nil
+        hoverWord = nil
+        hover.hide()
+    }
+
+    /// The project's own declarations can change as you type, so they're looked up again.
+    func forgetHoverCache() { hoverCache.removeAll() }
+
+    override func scrollWheel(with event: NSEvent) {
+        hideSymbolHover()
+        super.scrollWheel(with: event)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        hideSymbolHover()
+    }
+
     func jumpToDefinition() {
         let loc = selectedRange().location
         let l = line(at: loc)
@@ -796,7 +897,9 @@ final class CodeTextView: NSTextView {
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
         hoverTimer?.invalidate()
-        guard language == .c, debugLine != nil else { hideDataTip(); return }
+        if debugLine == nil { hideDataTip(); symbolHover(event); return }
+        hideSymbolHover()
+        guard language == .c else { hideDataTip(); return }
         let point = convert(event.locationInWindow, from: nil)
         hoverTimer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated { self?.showDataTip(at: point) }
@@ -885,5 +988,30 @@ extension NSImage {
         img.unlockFocus()
         img.isTemplate = false
         return img
+    }
+}
+
+/// Lines wrap, so the editor never scrolls sideways. On macOS 26 the line-number gutter floats over the
+/// clip view instead of beside it, and the text only clears it because the clip's x origin sits at minus
+/// the gutter's width; scrollRangeToVisible and the find indicator could reset that to 0 and hide the
+/// start of every line under the gutter. The x origin is pinned to whatever clears the gutter.
+final class VerticalOnlyClipView: NSClipView {
+    override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
+        var r = super.constrainBoundsRect(proposedBounds)
+        r.origin.x = -gutterOverlap
+        return r
+    }
+
+    override func setBoundsOrigin(_ newOrigin: NSPoint) {
+        super.setBoundsOrigin(NSPoint(x: -gutterOverlap, y: newOrigin.y))
+    }
+
+    override func scroll(to newOrigin: NSPoint) {
+        super.scroll(to: NSPoint(x: -gutterOverlap, y: newOrigin.y))
+    }
+
+    private var gutterOverlap: CGFloat {
+        guard let ruler = enclosingScrollView?.verticalRulerView, enclosingScrollView?.rulersVisible == true else { return 0 }
+        return max(0, ruler.frame.maxX - frame.minX)
     }
 }

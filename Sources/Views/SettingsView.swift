@@ -10,13 +10,13 @@ struct SettingsView: View {
             SDKSettings()
                 .tabItem { Label("SDK", systemImage: "shippingbox") }
         }
-        .frame(width: 480)
+        .frame(width: 600)
         .scenePadding()
     }
 }
 
 struct EditorSettings: View {
-    @AppStorage("editorTheme") private var theme = "system"
+    @AppStorage("editorTheme") private var theme = ThemeLibrary.defaultID
     @AppStorage("editorFontSize") private var fontSize = 13.0
     @AppStorage("vimMode") private var vimMode = true
     @AppStorage("autocomplete") private var autocomplete = true
@@ -25,15 +25,8 @@ struct EditorSettings: View {
 
     var body: some View {
         Form {
-            Picker("Theme", selection: $theme) {
-                Text("Match System").tag("system")
-                Text("Xcode Default (Dark)").tag("dark")
-                Text("Xcode Default (Light)").tag("light")
-                Divider()
-                Text("Retro — warm & soft").tag("retro")
-                Text("Phosphor — green CRT").tag("phosphor")
-                Text("Amber — monochrome terminal").tag("amber")
-                Text("Turbo — Borland DOS").tag("turbo")
+            Section("Theme") {
+                ThemeGallery(selection: $theme)
             }
             LabeledContent("Font Size") {
                 Stepper("\(Int(fontSize)) pt", value: $fontSize, in: 10...22)
@@ -74,5 +67,81 @@ struct SDKSettings: View {
         }
         .formStyle(.grouped)
         .textSelection(.enabled)
+    }
+}
+
+/// Every theme as a card with a few lines of C in its own colours and font.
+struct ThemeGallery: View {
+    @Binding var selection: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach(IDETheme.Family.allCases, id: \.self) { family in
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(family.rawValue).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: 12)], spacing: 12) {
+                        ForEach(ThemeLibrary.all.filter { $0.family == family }) { t in
+                            ThemeCard(theme: t, selected: selection == t.id)
+                                .onTapGesture { selection = t.id }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+struct ThemeCard: View {
+    let theme: IDETheme
+    let selected: Bool
+    @Environment(\.colorScheme) private var scheme
+
+    private var shown: IDETheme {
+        theme.followsSystem ? ThemeLibrary.theme(scheme == .dark ? "dark" : "light") : theme
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ThemeSample(theme: shown)
+                .frame(height: 74)
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(selected ? Color.accentColor : Color.primary.opacity(0.12), lineWidth: selected ? 2.5 : 1))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(theme.name).font(.callout.weight(.medium))
+                Text(theme.blurb).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+        .contentShape(Rectangle())
+        .help(theme.blurb)
+    }
+}
+
+/// A few tokens of a watchface in the theme's colours, drawn the way the editor draws them.
+struct ThemeSample: View {
+    let theme: IDETheme
+
+    var body: some View {
+        let e = theme.editor
+        let font = Font(theme.font.font(size: 10.5, bold: false))
+        let lines: [[(String, NSColor)]] = [
+            [("// tick every minute", e.comment)],
+            [("static ", e.keyword), ("Layer ", e.otherType), ("*", e.text), ("s_face", e.text), (";", e.text)],
+            [("text_layer_set_text", e.otherFunction), ("(t, ", e.text), ("\"12:30\"", e.string), (");", e.text)],
+            [("#define ", e.preprocessor), ("GAP ", e.text), ("4", e.number)],
+        ]
+        ZStack(alignment: .topLeading) {
+            Color(nsColor: e.background)
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(lines.indices, id: \.self) { i in
+                    lines[i].reduce(Text("")) { acc, tok in acc + Text(tok.0).foregroundColor(Color(nsColor: tok.1)) }
+                        .font(font)
+                        .lineLimit(1)
+                        .shadow(color: e.glow.map { Color(nsColor: $0) } ?? .clear, radius: e.glow == nil ? 0 : 3)
+                }
+            }
+            .padding(9)
+        }
     }
 }
