@@ -1,0 +1,6 @@
+build/
+DerivedData/
+PebbleCode.xcodeproj/
+*.xcuserstate
+xcuserdata/
+.DS_Store
