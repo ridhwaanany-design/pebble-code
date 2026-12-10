@@ -1010,6 +1010,21 @@ final class VerticalOnlyClipView: NSClipView {
         super.scroll(to: NSPoint(x: -gutterOverlap, y: newOrigin.y))
     }
 
+    /// The text view itself always starts at x = 0. Resizes while a restored project opens at launch
+    /// could leave it at a large negative x: the whole file drawn off to the left, an apparently
+    /// empty editor.
+    override func viewFrameChanged(_ notification: Notification) {
+        if let doc = documentView, doc.frame.minX != 0 {
+            doc.setFrameOrigin(NSPoint(x: 0, y: doc.frame.minY))
+        }
+        super.viewFrameChanged(notification)
+    }
+
+    override func layout() {
+        super.layout()
+        if let doc = documentView, doc.frame.minX != 0 { doc.setFrameOrigin(NSPoint(x: 0, y: doc.frame.minY)) }
+    }
+
     private var gutterOverlap: CGFloat {
         guard let ruler = enclosingScrollView?.verticalRulerView, enclosingScrollView?.rulersVisible == true else { return 0 }
         return max(0, ruler.frame.maxX - frame.minX)
