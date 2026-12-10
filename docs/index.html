@@ -55,6 +55,9 @@
   .meta { margin: 12px auto 0; max-width: 40em; font-size: 13px; color: var(--dim); text-wrap: balance; }
   .label { margin: 34px 0 10px; font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); }
   .label + .copybox { margin-top: 0; }
+  .alt { margin: 22px 0 0; font-size: 15px; }
+  html { scroll-behavior: smooth; }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
   .copybox code.wrap { white-space: normal; overflow-wrap: anywhere; overflow: visible; }
   .gh { display: inline-block; margin-top: 18px; font-size: 15px; font-weight: 500; }
 
@@ -214,12 +217,7 @@
     <button type="button" data-copy="prompt" aria-label="Copy prompt">Copy</button>
   </div>
   <p class="meta">Works with Claude Code, Codex or any coding agent. It installs everything and gets a watchface running. Then ask it to change the IDE however you like: themes, shortcuts, layout. <a href="https://github.com/ridhwaanany-design/pebble-code/blob/main/AGENTS.md">What it reads</a></p>
-  <p class="label">Or install it yourself</p>
-  <div class="copybox">
-    <code id="install">curl -fsSL https://raw.githubusercontent.com/ridhwaanany-design/pebble-code/main/install.sh | bash</code>
-    <button type="button" data-copy="install" aria-label="Copy install command">Copy</button>
-  </div>
-  <p class="meta">macOS 15 or later · installs the Pebble SDK too</p>
+  <p class="alt"><a href="#install">Or download it from the command line ↓</a></p>
   <a class="gh" href="https://github.com/ridhwaanany-design/pebble-code">View on GitHub</a>
 </header>
 
@@ -305,8 +303,17 @@
   </section>
 
   <section class="col">
+    <h2 id="install">Download from the command line</h2>
+    <p>Paste this into Terminal. It puts Pebble Code in /Applications and installs the Pebble SDK if you don't have it. macOS 15 or later.</p>
+    <div class="copybox">
+      <code id="install-cmd" class="wrap">curl -fsSL https://raw.githubusercontent.com/ridhwaanany-design/pebble-code/main/install.sh | bash</code>
+      <button type="button" data-copy="install-cmd" aria-label="Copy install command">Copy</button>
+    </div>
+  </section>
+
+  <section class="col">
     <h2 id="build">Build from source</h2>
-    <p>You need Xcode 26 and the Pebble SDK. The install command above sets up the SDK.</p>
+    <p>You need Xcode 26 and the Pebble SDK. The command above sets up the SDK.</p>
 <pre>brew install xcodegen
 git clone https://github.com/ridhwaanany-design/pebble-code.git
 cd pebble-code
