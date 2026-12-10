@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pebble Code — a Mac IDE for hand‑crafting Pebble watchfaces</title>
+<meta name="description" content="A small native Mac IDE for writing Pebble watchfaces in C and JavaScript, with the watch running live beside your code.">
+<meta property="og:title" content="Pebble Code">
+<meta property="og:description" content="A small native Mac IDE for hand‑crafting Pebble watchfaces.">
+<meta property="og:image" content="https://ridhwaanany-design.github.io/pebble-code/screenshot.png">
+<meta name="theme-color" content="#0b0b0c">
+<link rel="icon" href="icon.webp">
+<style>
+  :root {
+    --bg: #0b0b0c;
+    --text: #ececee;
+    --dim: #8e8e93;
+    --faint: #2a2a2d;
+    --glow: #9fe3ff;
+    --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 17px/1.55 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--glow); text-decoration: none; }
+  a:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+  header {
+    max-width: 720px;
+    margin: 0 auto;
+    padding: 96px 24px 56px;
+    text-align: center;
+  }
+  header img { width: 112px; height: 112px; display: block; margin: 0 auto 28px; }
+  h1 {
+    margin: 0;
+    font-size: clamp(40px, 7vw, 56px);
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    line-height: 1.05;
+  }
+  .lede { margin: 16px auto 0; max-width: 30em; font-size: 21px; color: var(--dim); text-wrap: balance; }
+  .actions { margin-top: 32px; display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+  .btn {
+    display: inline-block;
+    padding: 10px 20px;
+    border-radius: 980px;
+    font-size: 15px;
+    font-weight: 500;
+    border: 1px solid var(--faint);
+    color: var(--text);
+  }
+  .btn.primary { background: var(--text); color: var(--bg); border-color: var(--text); }
+  .btn:hover { text-decoration: none; opacity: .88; }
+  .meta { margin-top: 16px; font-size: 13px; color: var(--dim); }
+
+  .shot { max-width: 1240px; margin: 0 auto; padding: 0 24px; }
+  .shot img {
+    display: block;
+    width: 100%;
+    height: auto;
+    border-radius: 12px;
+    box-shadow: 0 0 0 1px rgba(255,255,255,.07), 0 30px 80px -20px rgba(0,0,0,.9), 0 0 120px -40px rgba(159,227,255,.18);
+  }
+
+  main { max-width: 880px; margin: 0 auto; padding: 96px 24px 0; }
+  .intro { font-size: 21px; line-height: 1.5; max-width: 34em; margin: 0 0 72px; color: var(--text); }
+  .intro span { color: var(--dim); }
+
+  .features {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 40px 48px;
+    margin: 0;
+  }
+  .features div { border-top: 1px solid var(--faint); padding-top: 16px; }
+  .features dt { font-weight: 600; margin-bottom: 6px; }
+  .features dd { margin: 0; color: var(--dim); font-size: 15px; }
+
+  h2 { font-size: 28px; letter-spacing: -0.015em; margin: 104px 0 16px; }
+  p { color: var(--dim); margin: 0 0 16px; }
+  pre {
+    margin: 0 0 16px;
+    padding: 18px 20px;
+    background: #141416;
+    border: 1px solid var(--faint);
+    border-radius: 10px;
+    overflow-x: auto;
+    font: 14px/1.7 var(--mono);
+    color: var(--text);
+  }
+  pre .c { color: var(--dim); }
+  code { font-family: var(--mono); font-size: .9em; }
+
+  footer {
+    max-width: 880px;
+    margin: 120px auto 0;
+    padding: 24px 24px 48px;
+    border-top: 1px solid var(--faint);
+    font-size: 13px;
+    color: var(--dim);
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  footer a { color: var(--dim); }
+
+  @media (max-width: 600px) {
+    header { padding-top: 64px; }
+    main { padding-top: 64px; }
+    .intro { font-size: 19px; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <img src="icon.webp" alt="" width="112" height="112">
+  <h1>Pebble Code</h1>
+  <p class="lede">A small native Mac IDE for hand‑crafting Pebble watchfaces.</p>
+  <div class="actions">
+    <a class="btn primary" href="https://github.com/ridhwaanany-design/pebble-code">View on GitHub</a>
+    <a class="btn" href="#build">Build it</a>
+  </div>
+  <p class="meta">Free and open source · macOS 15 or later</p>
+</header>
+
+<div class="shot">
+  <img src="screenshot.webp" width="2576" height="1594"
+       alt="Pebble Code editing a watchface in C, with the watch running live on the right and its CPU, heap and energy use below it">
+</div>
+
+<main>
+  <p class="intro">For writing a watchface yourself, line by line. <span>An editor, the watch running right beside it, and a debugger for when something goes wrong. Made for a person with C and an evening, not for AI agents.</span></p>
+
+  <dl class="features">
+    <div>
+      <dt>Live watch</dt>
+      <dd>The emulator's screen sits next to your code and updates as you type. Click the buttons or use the arrow keys, or go full screen to see every pixel.</dd>
+    </div>
+    <div>
+      <dt>Autocomplete that explains</dt>
+      <dd>Every Pebble SDK function with its signature, what each parameter means, and a hint that follows you through the arguments as you type.</dd>
+    </div>
+    <div>
+      <dt>Debugger</dt>
+      <dd>Breakpoints in the gutter, step over, into and out, the call stack, structs you can expand, and values on hover.</dd>
+    </div>
+    <div>
+      <dt>Live stats</dt>
+      <dd>Heap, CPU, redraws per minute and an energy rating, read from the running watchface.</dd>
+    </div>
+    <div>
+      <dt>Offline docs</dt>
+      <dd>The whole SDK reference and guides with search. ⌥‑click any function for Quick Help.</dd>
+    </div>
+    <div>
+      <dt>A proper editor</dt>
+      <dd>Vim key bindings, Xcode and retro color themes, and typing that stays instant in big files.</dd>
+    </div>
+  </dl>
+
+  <h2 id="build">Build it</h2>
+  <p>You need Xcode 26, <a href="https://github.com/yonaskolb/XcodeGen">XcodeGen</a> and the Pebble SDK.</p>
+<pre><span class="c"># the Pebble SDK</span>
+brew install node libpng uv xcodegen
+uv tool install pebble-tool --python 3.13
+pebble sdk install latest
+
+<span class="c"># Pebble Code</span>
+git clone https://github.com/ridhwaanany-design/pebble-code.git
+cd pebble-code
+make install    <span class="c"># copies the app to /Applications</span></pre>
+  <p>Open a Pebble project folder, press <code>⌘R</code>, and the watch starts beside your code.</p>
+</main>
+
+<footer>
+  <span>Pebble Code · MIT License</span>
+  <a href="https://github.com/ridhwaanany-design/pebble-code">github.com/ridhwaanany-design/pebble-code</a>
+</footer>
+
+</body>
+</html>

@@ -4,14 +4,17 @@
 
 <p align="center">A small native Mac IDE for hand‑crafting Pebble watchfaces.</p>
 
+<p align="center"><a href="https://ridhwaanany-design.github.io/pebble-code/">Website</a></p>
+
 <p align="center"><img src="docs/screenshot.png" alt="Pebble Code editing a watchface with the live watch preview and stats"></p>
 
 Pebble Code is for writing a watchface yourself, line by line, and having fun doing it. It isn't built for AI agents to drive. It's the tool I wanted for sitting down with C, a Pebble Time 2 and an evening: an editor, the watch right next to it, and a debugger when something goes wrong.
 
 ## What's in it
 
-- **Editor**: Xcode's Default Dark and Light themes, Vim key bindings (counts, operators, text objects, visual mode, `.`, `:s`), and autocomplete and live errors from clangd for C. JavaScript gets completion for the Pebble and Alloy APIs.
-- **Live watch**: the emulator's screen sits beside your code and updates as you type. Click the side buttons, or use the arrow keys, to press Back, Up, Select and Down.
+- **Editor**: Xcode's Default Dark and Light themes plus retro ones, Vim key bindings (counts, operators, text objects, visual mode, `.`, `:s`), and live errors from clangd for C. Typing stays instant in large files.
+- **Autocomplete that explains**: every Pebble SDK function with its full signature and return type, and a panel beside the list with its description, what each parameter means, the return value and any warnings from the docs. After you type `(` a hint shows the signature with the argument you're on highlighted, and follows you through nested calls. JavaScript gets completion for the Pebble and Alloy APIs.
+- **Live watch**: the emulator's screen sits beside your code and updates as you type. Click the side buttons, or use the arrow keys, to press Back, Up, Select and Down. Choose Full Screen from the preview's ⋯ menu (⌥⌘F) to see the watch large, pixel for pixel.
 - **Debugger**: click a line number to set a breakpoint. Step over, into and out, browse the call stack, expand structs, add watch expressions, and hover a variable to see its value.
 - **Live stats**: heap use read from the running app, CPU time sampled from the emulator, redraws per minute, an energy‑impact rating, the functions using the most CPU, and app size against the platform's limits.
 - **Documentation**: the whole Pebble SDK reference and guides with search, available offline. ⌥‑click any SDK function in the editor for Quick Help.
@@ -50,6 +53,7 @@ make run        # or: make install  (copies the app to /Applications)
 | Build | ⌘B |
 | Stop and shut down the emulator | ⌘. |
 | Live preview on/off | ⌥⌘L |
+| Full-screen watch preview | ⌥⌘F |
 | Toggle breakpoint on the current line | ⌘\ |
 | Breakpoints on/off | ⌘Y |
 | Continue / Pause | ⌃⌘Y |
