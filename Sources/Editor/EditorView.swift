@@ -154,6 +154,13 @@ final class EditorCoordinator: NSObject, CodeTextViewHost {
         nc.addObserver(forName: .jumpToDefinition, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.visible?.1.jumpToDefinition() }
         }
+        nc.addObserver(forName: .toggleComment, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let tv = self?.visible?.1 else { return }
+                tv.toggleComment()
+                if tv.vimEnabled { tv.vim.textDidChange() }
+            }
+        }
         nc.addObserver(forName: .showQuickHelp, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.showQuickHelpAtCursor() }
         }
@@ -258,6 +265,11 @@ final class EditorCoordinator: NSObject, CodeTextViewHost {
                 NSSound.beep()
             }
         }
+    }
+
+    func textView(_ view: CodeTextView, linesMovedFrom line: Int, delta: Int) {
+        guard let url = views.first(where: { $0.value.1 === view })?.key else { return }
+        workspace.moveBreakpoints(in: url, from: line, delta: delta)
     }
 
     func textView(_ view: CodeTextView, hoverFor word: String, line: Int, character: Int) async -> HoverInfo? {

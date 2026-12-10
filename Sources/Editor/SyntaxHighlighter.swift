@@ -59,6 +59,11 @@ struct SyntaxHighlighter {
         "return", "super", "switch", "this", "throw", "try", "typeof", "var", "void", "while", "with", "yield",
         "async", "await", "of", "static", "get", "set", "true", "false", "null", "undefined", "from", "as",
     ]
+    /// Keywords after which a "/" starts a regex literal rather than a division.
+    static let jsRegexPrefixKeywords: Set<String> = [
+        "return", "typeof", "case", "do", "else", "in", "of", "new", "delete", "void", "throw", "instanceof",
+        "yield", "await",
+    ]
     static let jsGlobals: Set<String> = ["Pebble", "console", "localStorage", "watch", "screen", "JSON", "Math",
                                          "Date", "Promise", "Object", "Array", "String", "Number", "Timer", "Poco",
                                          "XMLHttpRequest", "navigator"]
@@ -88,6 +93,9 @@ struct SyntaxHighlighter {
         let project = language == .c ? (self.project ?? Self.projectSymbols(text as String)) : (functions: Set<String>(), types: Set<String>())
         var i = 0
         var lineStart = true
+        // JS: whether a "/" here would start a regex literal (the previous significant token is not
+        // a value). Reset at each line start so every line start stays a safe place to restart lexing.
+        var regexAllowed = true
         func NSRange(location: Int, length: Int) -> Foundation.NSRange { Foundation.NSRange(location: base + location, length: length) }
 
         @inline(__always) func isIdentStart(_ c: UInt16) -> Bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || (isJS && c == 36) }
@@ -95,7 +103,7 @@ struct SyntaxHighlighter {
 
         while i < n {
             let c = s[i]
-            if c == 10 { lineStart = true; i += 1; continue }
+            if c == 10 { lineStart = true; regexAllowed = true; i += 1; continue }
             if c == 32 || c == 9 { i += 1; continue }
 
             // Comments
@@ -140,17 +148,50 @@ struct SyntaxHighlighter {
             }
             lineStart = false
 
-            // Strings
+            // JS regex literal: a "/" where a value is expected (not after an identifier, number, string,
+            // ")" "]" "}"). It must close on its own line, else the "/" is plain division.
+            if isJS, c == 47, regexAllowed {
+                var j = i + 1
+                var inClass = false
+                var closed = false
+                while j < n {
+                    let d = s[j]
+                    if d == 10 || d == 13 { break }
+                    if d == 92 {                                  // "\" escapes the next character
+                        if j + 1 < n, s[j + 1] != 10, s[j + 1] != 13 { j += 2; continue }
+                        break
+                    }
+                    if d == 91 { inClass = true }                 // [
+                    else if d == 93 { inClass = false }           // ]
+                    else if d == 47, !inClass { closed = true; j += 1; break }
+                    j += 1
+                }
+                if closed {
+                    while j < n, s[j] >= 97, s[j] <= 122 { j += 1 }   // flags
+                    out.append((NSRange(location: i, length: j - i), .string))
+                    i = j
+                    regexAllowed = false
+                    continue
+                }
+            }
+
+            // Strings. Only JS template literals span lines; '…' and "…" end at the end of their
+            // line when unclosed (unless the newline is escaped), so the next line lexes normally.
             if c == 34 || c == 39 || (isJS && c == 96) {
                 let quote = c
                 let start = i
                 i += 1
                 while i < n, s[i] != quote {
-                    if s[i] == 92 { i += 2; continue }
-                    if s[i] == 10 && quote != 96 { break }
+                    if s[i] == 92 {                               // escape; "\" + CRLF continues too
+                        i += (i + 2 < n && s[i + 1] == 13 && s[i + 2] == 10) ? 3 : 2
+                        continue
+                    }
+                    if (s[i] == 10 || s[i] == 13) && quote != 96 { break }
                     i += 1
                 }
-                i = min(n, i + 1)
+                if i < n, s[i] == quote { i += 1 }
+                i = min(n, i)
+                regexAllowed = false
                 var kind: TokenKind = (quote == 39 && language == .c) ? .character : .string
                 if isJSON {
                     var j = i
@@ -166,6 +207,7 @@ struct SyntaxHighlighter {
                 i += 1
                 while i < n, isIdent(s[i]) || s[i] == 46 { i += 1 }
                 out.append((NSRange(location: start, length: i - start), .number))
+                regexAllowed = false
                 continue
             }
             // Identifiers
@@ -178,7 +220,12 @@ struct SyntaxHighlighter {
                     if ["true", "false", "null"].contains(word) { out.append((range, .keyword)) }
                     continue
                 }
-                if keywords.contains(word) { out.append((range, .keyword)); continue }
+                if keywords.contains(word) {
+                    out.append((range, .keyword))
+                    regexAllowed = isJS && Self.jsRegexPrefixKeywords.contains(word)
+                    continue
+                }
+                regexAllowed = false
                 var j = i
                 while j < n, s[j] == 32 { j += 1 }
                 let isCall = j < n && s[j] == 40
@@ -208,6 +255,9 @@ struct SyntaxHighlighter {
                 }
                 continue
             }
+            // Punctuation: a value can follow anything but a closing bracket. Other characters
+            // (non-ASCII identifier letters) count as part of a value.
+            regexAllowed = c < 128 && c != 41 && c != 93 && c != 125
             i += 1
         }
         return out
@@ -260,6 +310,10 @@ struct SyntaxHighlighter {
         let ns = storage.string as NSString
         // Start lexing at the line start, or at the "/*" of a block comment that line is inside.
         var lexStart = ns.lineRange(for: Foundation.NSRange(location: min(from, length), length: 0)).location
+        // A line continued with a trailing "\" (e.g. inside a string) is lexed from where it began.
+        while lexStart >= 2, ns.character(at: lexStart - 1) == 10, ns.character(at: lexStart - 2) == 92 {
+            lexStart = ns.lineRange(for: Foundation.NSRange(location: lexStart - 2, length: 0)).location
+        }
         if language != .json, lexStart > 0 {
             let open = ns.range(of: "/*", options: [.literal, .backwards], range: Foundation.NSRange(location: 0, length: lexStart))
             if open.location != NSNotFound {

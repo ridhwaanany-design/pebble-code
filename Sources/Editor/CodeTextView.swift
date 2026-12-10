@@ -12,6 +12,8 @@ protocol CodeTextViewHost: AnyObject {
     func textView(_ view: CodeTextView, quickHelpFor word: String, at rect: NSRect)
     func textView(_ view: CodeTextView, signatureHelpAt line: Int, character: Int) async -> SignatureHelp?
     func textView(_ view: CodeTextView, hoverFor word: String, line: Int, character: Int) async -> HoverInfo?
+    /// Lines were added (delta > 0) or removed at `line`: breakpoints from there on move with the code.
+    func textView(_ view: CodeTextView, linesMovedFrom line: Int, delta: Int)
 }
 
 final class CodeTextView: NSTextView {
@@ -20,7 +22,17 @@ final class CodeTextView: NSTextView {
     var theme = EditorTheme.dark { didSet { applyTheme() } }
     let vim = VimEngine()
     private lazy var effects = TypingEffects(textView: self)
-    var vimEnabled: Bool { UserDefaults.standard.object(forKey: "vimMode") as? Bool ?? true }
+    /// Tests set this instead of the shared "vimMode" setting, which other test processes also read.
+    var vimEnabledOverride: Bool?
+    var vimEnabled: Bool { vimEnabledOverride ?? (UserDefaults.standard.object(forKey: "vimMode") as? Bool ?? true) }
+
+    /// Each file keeps its own undo history (the window's would mix every open file's edits).
+    private let ownUndoManager: UndoManager = {
+        let um = UndoManager()
+        um.levelsOfUndo = 2000
+        return um
+    }()
+    override var undoManager: UndoManager? { ownUndoManager }
 
     // Decorations, set by the editor coordinator.
     var breakpointLines: Set<Int> = [] { didSet { if oldValue != breakpointLines { refreshDecorations() } } }
@@ -124,6 +136,49 @@ final class CodeTextView: NSTextView {
     /// The font the text was last laid out with.
     private var styledFont: NSFont?
 
+    /// Paragraph styles by indent width in columns: a wrapped line's continuation rows start one indent
+    /// level deeper than the line itself, like Xcode, instead of at the left margin.
+    private var hangingStyles: (NSFont, [Int: NSParagraphStyle])?
+
+    private func lineStyle(indentColumns n: Int) -> NSParagraphStyle {
+        let font = EditorTheme.font
+        if hangingStyles?.0 != font { hangingStyles = (font, [:]) }
+        if let s = hangingStyles?.1[n] { return s }
+        let p = (paragraphStyle.mutableCopy() as! NSMutableParagraphStyle)
+        p.headIndent = CGFloat(n + 2) * charWidth
+        hangingStyles?.1[n] = p
+        return p
+    }
+
+    /// Gives every line in `range` the style for its leading white space (a tab counts as 2 columns),
+    /// touching only lines whose style differs so unchanged lines keep their layout.
+    func applyLineStyles(in range: NSRange) {
+        guard let storage = textStorage, storage.length > 0 else { return }
+        let ns = storage.string as NSString
+        var loc = min(range.location, ns.length)
+        let end = min(NSMaxRange(range), ns.length)
+        storage.beginEditing()
+        repeat {
+            let line = ns.lineRange(for: NSRange(location: loc, length: 0))
+            var cols = 0, k = line.location
+            while k < NSMaxRange(line) {
+                let c = ns.character(at: k)
+                if c == 32 { cols += 1 } else if c == 9 { cols += 2 } else { break }
+                k += 1
+            }
+            let style = lineStyle(indentColumns: min(cols, 80))
+            if line.length > 0 {
+                var eff = NSRange()
+                let current = storage.attribute(.paragraphStyle, at: line.location, longestEffectiveRange: &eff, in: line) as? NSParagraphStyle
+                if current !== style || NSMaxRange(eff) < NSMaxRange(line) {
+                    storage.addAttribute(.paragraphStyle, value: style, range: line)
+                }
+            }
+            loc = NSMaxRange(line)
+        } while loc < end
+        storage.endEditing()
+    }
+
     private var cachedParagraphStyle: (NSFont, NSParagraphStyle)?
     private var paragraphStyle: NSParagraphStyle {
         if let c = cachedParagraphStyle, c.0 == EditorTheme.font { return c.1 }
@@ -143,14 +198,19 @@ final class CodeTextView: NSTextView {
     var charWidth: CGFloat { ("M" as NSString).size(withAttributes: [.font: EditorTheme.font]).width }
 
     func setText(_ text: String) {
+        indentUnit = Self.detectIndent(text as NSString)
         string = text
         pendingEdit = nil
         recomputeLineStarts()
-        textStorage?.addAttribute(.paragraphStyle, value: paragraphStyle, range: NSRange(location: 0, length: (string as NSString).length))
         highlightNow()
         setSelectedRange(NSRange(location: 0, length: 0))
         scrollRangeToVisible(NSRange(location: 0, length: 0))
-        undoManager?.removeAllActions()
+        // Clearing the history inside an open undo group (a reload during an edit) leaves the run
+        // loop's automatic group end with nothing to close, which raises: clear once it has closed.
+        if let um = undoManager {
+            if um.groupingLevel == 0 { um.removeAllActions() }
+            else { DispatchQueue.main.async { [weak um] in if um?.groupingLevel == 0 { um?.removeAllActions() } } }
+        }
     }
 
     // MARK: - Highlighting
@@ -183,7 +243,7 @@ final class CodeTextView: NSTextView {
         styledFont = EditorTheme.font
         projectSymbols = language == .c ? SyntaxHighlighter.projectSymbols(storage.string) : nil
         SyntaxHighlighter(language: language, project: projectSymbols).apply(to: storage, theme: theme)
-        storage.addAttribute(.paragraphStyle, value: paragraphStyle, range: NSRange(location: 0, length: storage.length))
+        applyLineStyles(in: NSRange(location: 0, length: storage.length))
     }
 
     /// The span the edits since the last didChangeText touched, in the new text's coordinates.
@@ -191,6 +251,23 @@ final class CodeTextView: NSTextView {
 
     override func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
         let ok = super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
+        if ok, affectedCharRange.location != NSNotFound {
+            // Breakpoints follow the code: count the line breaks removed and added.
+            let ns = string as NSString
+            var removed = 0
+            if affectedCharRange.length > 0 {
+                let end = min(NSMaxRange(affectedCharRange), ns.length)
+                for i in affectedCharRange.location..<end where ns.character(at: i) == 10 { removed += 1 }
+            }
+            let added = replacementString.map { $0.reduce(0) { $1 == "\n" ? $0 + 1 : $0 } } ?? 0
+            if added != removed {
+                let l = line(at: affectedCharRange.location)
+                let atLineStart = affectedCharRange.location == rangeOfLine(l).location
+                // Lines inserted at the very start of a line push that line down too.
+                let from = (added > removed && atLineStart) ? l : l + 1
+                host?.textView(self, linesMovedFrom: from, delta: added - removed)
+            }
+        }
         if ok {
             effects.willChange(range: affectedCharRange, replacement: replacementString)
             let replaced = (replacementString as NSString?)?.length ?? 0
@@ -214,14 +291,9 @@ final class CodeTextView: NSTextView {
         let ns = storage.string as NSString
         let start = ns.lineRange(for: NSRange(location: min(edit.start, ns.length), length: 0)).location
         // Pasted or replaced text may carry other attributes: give it the editor's paragraph style.
-        let inserted = NSRange(location: min(edit.start, ns.length), length: max(0, min(edit.end, ns.length) - min(edit.start, ns.length)))
-        if inserted.length > 0 {
-            var eff = NSRange()
-            let p = storage.attribute(.paragraphStyle, at: inserted.location, longestEffectiveRange: &eff, in: inserted) as? NSParagraphStyle
-            if p !== paragraphStyle || NSMaxRange(eff) < NSMaxRange(inserted) {
-                storage.addAttribute(.paragraphStyle, value: paragraphStyle, range: inserted)
-            }
-        }
+        // Each edited line gets the paragraph style for its indent (wrapped rows hang under it).
+        let endLine = ns.lineRange(for: NSRange(location: min(edit.end, ns.length), length: 0))
+        applyLineStyles(in: NSRange(location: start, length: NSMaxRange(endLine) - start))
         SyntaxHighlighter(language: language, project: projectSymbols).update(storage, theme: theme, from: start, editEnd: min(edit.end, ns.length))
         scheduleSymbolRefresh()
     }
@@ -473,7 +545,6 @@ final class CodeTextView: NSTextView {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         guard window?.firstResponder === self else { return super.performKeyEquivalent(with: event) }
-        if mods == .command, event.charactersIgnoringModifiers == "/" { toggleComment(); return true }
         if mods == .command, event.charactersIgnoringModifiers == "]" { shiftLines(right: true); return true }
         if mods == .command, event.charactersIgnoringModifiers == "[" { shiftLines(right: false); return true }
         return super.performKeyEquivalent(with: event)
@@ -483,20 +554,22 @@ final class CodeTextView: NSTextView {
 
     override func insertText(_ string: Any, replacementRange: NSRange) {
         let s = (string as? String) ?? (string as? NSAttributedString)?.string ?? ""
-        // Typing a closing brace on a blank line outdents it to match its opening line.
-        if s == "}" {
+        if s.count == 1, !isInsertingCompletion, autoPairs, handlePair(Character(s)) { return }
+        // A closing brace typed at the start of a line (only white space before it) lines up with the
+        // line that opened the block, whatever the indent (tabs or spaces).
+        if s == "}" || s == ")" || s == "]", selectedRange().length == 0 {
+            let ns = self.string as NSString
+            let caret = selectedRange().location
             let lr = rangeOfLine(currentLine)
-            let lineText = (self.string as NSString).substring(with: lr)
-            if lineText.trimmingCharacters(in: .whitespaces).isEmpty, lineText.count >= 2,
-               selectedRange().location == NSMaxRange(lr) {
-                let target = NSRange(location: lr.location, length: lr.length)
-                let indent = String(lineText.dropLast(2))
-                if shouldChangeText(in: target, replacementString: indent + "}") {
-                    textStorage?.replaceCharacters(in: target, with: indent + "}")
-                    setSelectedRange(NSRange(location: target.location + indent.count + 1, length: 0))
+            let before = ns.substring(with: NSRange(location: lr.location, length: caret - lr.location))
+            if before.allSatisfy({ $0 == " " || $0 == "\t" }), let open = openerIndent(before: lr.location, closing: Character(s)) {
+                let target = NSRange(location: lr.location, length: caret - lr.location)
+                if open != before, shouldChangeText(in: target, replacementString: open + s) {
+                    textStorage?.replaceCharacters(in: target, with: open + s)
+                    setSelectedRange(NSRange(location: target.location + (open as NSString).length + 1, length: 0))
                     didChangeText()
+                    return
                 }
-                return
             }
         }
         super.insertText(string, replacementRange: replacementRange)
@@ -524,9 +597,30 @@ final class CodeTextView: NSTextView {
         let ns = string as NSString
         let lr = rangeOfLine(currentLine)
         let before = ns.substring(with: NSRange(location: lr.location, length: selectedRange().location - lr.location))
-        var indent = String(before.prefix { $0 == " " || $0 == "\t" })
+        let baseIndent = String(before.prefix { $0 == " " || $0 == "\t" })
+        var indent = baseIndent
         let trimmed = before.trimmingCharacters(in: .whitespaces)
-        if trimmed.hasSuffix("{") || trimmed.hasSuffix("(") || trimmed.hasSuffix("[") { indent += "  " }
+        let opensBlock = trimmed.hasSuffix("{") || trimmed.hasSuffix("(") || trimmed.hasSuffix("[")
+        if opensBlock { indent += indentUnit }
+        // Enter between a pair, `{|}`: the closer goes on its own line at the opener's indent and the
+        // caret lands on an indented line between them.
+        if opensBlock, selectedRange().length == 0 {
+            let caret = selectedRange().location
+            var k = caret
+            while k < NSMaxRange(lr), ns.character(at: k) == 32 || ns.character(at: k) == 9 { k += 1 }
+            let pairs: [Character: unichar] = ["{": 125, "(": 41, "[": 93]
+            if k < NSMaxRange(lr), let last = trimmed.last, let closer = pairs[last], ns.character(at: k) == closer {
+                let insert = "\n" + indent + "\n" + baseIndent
+                let target = NSRange(location: caret, length: k - caret)
+                if shouldChangeText(in: target, replacementString: insert) {
+                    textStorage?.replaceCharacters(in: target, with: insert)
+                    setSelectedRange(NSRange(location: caret + 1 + (indent as NSString).length, length: 0))
+                    didChangeText()
+                }
+                autoIndentRange = NSRange(location: caret + 1, length: (indent as NSString).length)
+                return
+            }
+        }
         if vimEnabled, selectedRange().length == 0 {
             // Vim's 'autoindent': an auto-inserted indent nothing was typed after is removed, and
             // the text that moves to the new line loses its leading white space.
@@ -549,12 +643,201 @@ final class CodeTextView: NSTextView {
     /// Esc / ⌥Esc: show completions, like Xcode (instead of AppKit's word list).
     override func complete(_ sender: Any?) { triggerCompletion(force: true) }
 
+    /// Tab: with several lines selected, indents them all; otherwise inserts one indent (spaces up to
+    /// the next indent stop, or a tab character in tab-indented files).
     override func insertTab(_ sender: Any?) {
-        insertText("  ", replacementRange: selectedRange())
+        let sel = selectedRange()
+        if sel.length > 0, line(at: sel.location) != line(at: NSMaxRange(sel) - 1) {
+            shiftLines(right: true); return
+        }
+        if indentUnit == "\t" { insertText("\t", replacementRange: sel); return }
+        let lineStart = rangeOfLine(currentLine).location
+        let col = sel.location - lineStart
+        let width = indentUnit.count
+        insertText(String(repeating: " ", count: width - col % width), replacementRange: sel)
+    }
+
+    /// ⇧Tab: outdents the selected lines (or the current line).
+    override func insertBacktab(_ sender: Any?) { shiftLines(right: false) }
+
+    // MARK: - Brackets and quotes
+
+    /// Opening character → closing character, as UTF-16 units.
+    static let pairs: [unichar: unichar] = [40: 41, 91: 93, 123: 125, 34: 34, 39: 39]
+
+    /// Close brackets and quotes as you type (Settings; on by default). The Vim tests turn it off
+    /// because they compare against real Vim, which doesn't.
+    var autoPairsOverride: Bool?
+    var autoPairs: Bool {
+        autoPairsOverride ?? (UserDefaults.standard.object(forKey: "autoCloseBrackets") as? Bool ?? true)
+    }
+
+    /// Typing an opener inserts its closer; typing a closer that's already next steps over it; typing
+    /// an opener with text selected wraps the selection. Returns true when it handled the key.
+    private func handlePair(_ ch: Character) -> Bool {
+        guard let c = ch.utf16.first, ch.utf16.count == 1 else { return false }
+        let ns = string as NSString
+        let sel = selectedRange()
+        let next: unichar = NSMaxRange(sel) < ns.length ? ns.character(at: NSMaxRange(sel)) : 10
+        let prev: unichar = sel.location > 0 ? ns.character(at: sel.location - 1) : 10
+        let isQuote = c == 34 || c == 39
+        let isCloser = c == 41 || c == 93 || c == 125 || isQuote
+        let lr = rangeOfLine(line(at: sel.location))
+        let lineText = ns.substring(with: lr) as NSString
+        let caretInLine = sel.location - lr.location
+        func isWord(_ u: unichar) -> Bool { (u >= 48 && u <= 57) || (u >= 65 && u <= 90) || (u >= 97 && u <= 122) || u == 95 }
+        func count(_ u: unichar, in t: NSString) -> Int { (0..<t.length).reduce(0) { t.character(at: $1) == u ? $0 + 1 : $0 } }
+        let beforeCaret = lineText.substring(to: min(caretInLine, lineText.length)) as NSString
+        let inComment = beforeCaret.range(of: "//").location != NSNotFound || language == .c && beforeCaret.range(of: "/*").location != NSNotFound && beforeCaret.range(of: "*/").location == NSNotFound
+
+        // 1. Step over a closer that's already there, when the line's pairs balance (so a missing
+        //    closer is still typed, not skipped).
+        if sel.length == 0, isCloser, next == c {
+            let balanced: Bool
+            if isQuote {
+                balanced = count(c, in: lineText) % 2 == 0
+            } else {
+                let open: unichar = c == 41 ? 40 : (c == 93 ? 91 : 123)
+                balanced = count(open, in: lineText) <= count(c, in: lineText)
+            }
+            if balanced {
+                setSelectedRange(NSRange(location: sel.location + 1, length: 0))
+                // Leaving a call by stepping over its ")" must update the parameter hint, as typing it does.
+                if signatureHelp.isVisible || c == 41 { updateSignatureHelp(request: true) }
+                return true
+            }
+        }
+        guard let close = Self.pairs[c] else { return false }
+
+        // 2. Wrap a selection (within one line) in the pair.
+        if sel.length > 0 {
+            let inner = ns.substring(with: sel)
+            guard !inner.contains("\n") else { return false }
+            let text = String(utf16CodeUnits: [c], count: 1) + inner + String(utf16CodeUnits: [close], count: 1)
+            if shouldChangeText(in: sel, replacementString: text) {
+                textStorage?.replaceCharacters(in: sel, with: text)
+                setSelectedRange(NSRange(location: sel.location + 1, length: sel.length))
+                didChangeText()
+            }
+            return true
+        }
+
+        // 3. Insert the closer too, only where it can't get in the way: before white space, the end of
+        //    the line or another closer; never before a word. Quotes also not after a word (it's), a
+        //    backslash or inside a comment, and not when the line already has an odd number of them.
+        let nextOK = next == 10 || next == 32 || next == 9 || next == 41 || next == 93 || next == 125 || next == 59 || next == 44
+        guard nextOK, !inComment || !isQuote else { return false }
+        if isQuote {
+            if isWord(prev) || prev == 92 || prev == c { return false }
+            if count(c, in: beforeCaret) % 2 == 1 { return false }
+        }
+        let text = String(utf16CodeUnits: [c, close], count: 2)
+        if shouldChangeText(in: sel, replacementString: text) {
+            textStorage?.replaceCharacters(in: sel, with: text)
+            setSelectedRange(NSRange(location: sel.location + 1, length: 0))
+            didChangeText()
+        }
+        if c == 40 { updateSignatureHelp(request: true, open: true) }
+        cancelCompletion()
+        return true
+    }
+
+    /// The file's indent, worked out from its lines when it's loaded: a tab, or 2, 4 or 8 spaces.
+    private(set) var indentUnit = "  "
+
+    static func detectIndent(_ ns: NSString) -> String {
+        var tabs = 0, spaced = 0
+        var deltas: [Int: Int] = [:]
+        var previous = 0
+        var start = 0, lines = 0
+        let n = ns.length
+        while start < n, lines < 3000 {
+            var end = start
+            while end < n, ns.character(at: end) != 10 { end += 1 }
+            var k = start, width = 0
+            let first = start < end ? ns.character(at: start) : 0
+            while k < end, ns.character(at: k) == 32 { k += 1; width += 1 }
+            let blank = k >= end || ns.character(at: k) == 10
+            if !blank {
+                if first == 9 { tabs += 1 }
+                else if width > 0 {
+                    spaced += 1
+                    let d = width - previous
+                    if d > 0, d <= 8 { deltas[d, default: 0] += 1 }
+                }
+                if first != 9 { previous = width }
+            }
+            start = end + 1; lines += 1
+        }
+        if tabs > spaced { return "\t" }
+        let best = [2, 4, 8, 3].max { (deltas[$0] ?? 0) < (deltas[$1] ?? 0) } ?? 2
+        return (deltas[best] ?? 0) > 0 ? String(repeating: " ", count: best) : "  "
+    }
+
+    /// The indent of the line holding the bracket that a closer at `location` would close: scans back,
+    /// counting brackets and skipping strings and comments line by line. nil if there's none nearby.
+    func openerIndent(before location: Int, closing: Character) -> String? {
+        let open: unichar = closing == "}" ? 123 : (closing == ")" ? 40 : 91)
+        let close: unichar = closing == "}" ? 125 : (closing == ")" ? 41 : 93)
+        let ns = string as NSString
+        var depth = 0
+        var l = line(at: max(0, location - 1))
+        if location == 0 { return nil }
+        var scanned = 0
+        while l >= 1, scanned < 4000 {
+            let lr = rangeOfLine(l)
+            let limit = min(NSMaxRange(lr), location)
+            // Brackets on this line outside strings and // comments, left to right.
+            var marks: [(Int, Bool)] = []
+            var i = lr.location
+            var quote: unichar = 0
+            while i < limit {
+                let c = ns.character(at: i)
+                if quote != 0 {
+                    if c == 92 { i += 2; continue }
+                    if c == quote { quote = 0 }
+                } else if c == 34 || c == 39 {
+                    quote = c
+                } else if c == 47, i + 1 < limit, ns.character(at: i + 1) == 47 {
+                    break
+                } else if c == open {
+                    marks.append((i, true))
+                } else if c == close {
+                    marks.append((i, false))
+                }
+                i += 1
+            }
+            for (_, isOpen) in marks.reversed() {
+                if isOpen {
+                    if depth == 0 {
+                        let text = ns.substring(with: lr)
+                        return String(text.prefix { $0 == " " || $0 == "\t" })
+                    }
+                    depth -= 1
+                } else {
+                    depth += 1
+                }
+            }
+            l -= 1; scanned += 1
+        }
+        return nil
     }
 
     override func deleteBackward(_ sender: Any?) {
         let wasOpen = completion.isVisible
+        // Backspace inside an empty pair, (|), deletes both halves.
+        let sel = selectedRange(), ns = string as NSString
+        if autoPairs, sel.length == 0, sel.location > 0, sel.location < ns.length,
+           let close = Self.pairs[ns.character(at: sel.location - 1)], close == ns.character(at: sel.location) {
+            let r = NSRange(location: sel.location - 1, length: 2)
+            if shouldChangeText(in: r, replacementString: "") {
+                textStorage?.replaceCharacters(in: r, with: "")
+                setSelectedRange(NSRange(location: r.location, length: 0))
+                didChangeText()
+            }
+            if wasOpen { triggerCompletion(force: false) }
+            return
+        }
         super.deleteBackward(sender)
         // The shorter name can match things the list didn't have: ask again.
         if wasOpen { triggerCompletion(force: false) } else { completionTask?.cancel() }
@@ -591,9 +874,11 @@ final class CodeTextView: NSTextView {
         let sel = selectedRange()
         let first = line(at: sel.location), last = line(at: max(sel.location, NSMaxRange(sel) - (sel.length > 0 ? 1 : 0)))
         let lines = (first...last).map { ns.substring(with: rangeOfLine($0)) }
+        let unit = indentUnit
         let out = lines.map { l -> String in
-            if right { return l.isEmpty ? l : "  " + l }
-            let n = min(2, l.prefix { $0 == " " }.count)
+            if right { return l.isEmpty ? l : unit + l }
+            if l.hasPrefix("\t") { return String(l.dropFirst()) }
+            let n = min(unit == "\t" ? 4 : unit.count, l.prefix { $0 == " " }.count)
             return String(l.dropFirst(n))
         }
         let full = NSRange(location: lineStarts[first - 1], length: NSMaxRange(rangeOfLine(last)) - lineStarts[first - 1])

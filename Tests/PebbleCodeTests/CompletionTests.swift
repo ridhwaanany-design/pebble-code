@@ -594,6 +594,7 @@ final class ScriptedHost: CodeTextViewHost {
     func textView(_ view: CodeTextView, quickHelpFor word: String, at rect: NSRect) {}
     func textView(_ view: CodeTextView, signatureHelpAt line: Int, character: Int) async -> SignatureHelp? { nil }
     func textView(_ view: CodeTextView, hoverFor word: String, line: Int, character: Int) async -> HoverInfo? { nil }
+    func textView(_ view: CodeTextView, linesMovedFrom line: Int, delta: Int) {}
 }
 
 /// IntelliJ-style parameter hints from the real clangd and the offline docs.

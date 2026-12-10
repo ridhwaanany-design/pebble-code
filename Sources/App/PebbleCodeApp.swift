@@ -208,6 +208,9 @@ struct PebbleCodeCommands: Commands {
                 }
             }
             Divider()
+            Button("Toggle Comment") { NotificationCenter.default.post(name: .toggleComment, object: nil) }
+                .keyboardShortcut("/", modifiers: [.command])
+            Divider()
             Button("Jump to Definition") { NotificationCenter.default.post(name: .jumpToDefinition, object: nil) }
                 .keyboardShortcut("j", modifiers: [.command, .control])
             Button("Show Completions") { NotificationCenter.default.post(name: .showCompletions, object: nil) }
@@ -239,4 +242,6 @@ extension Notification.Name {
     static let showCompletions = Notification.Name("PebbleCodeShowCompletions")
     /// Presses a watch button through the preview (object: "up", "down", "select" or "back").
     static let pressWatchButton = Notification.Name("PebbleCodePressWatchButton")
+    /// Comments or uncomments the selected lines in the visible editor (⌘/), in any Vim mode.
+    static let toggleComment = Notification.Name("PebbleCodeToggleComment")
 }

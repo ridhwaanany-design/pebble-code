@@ -23,6 +23,7 @@ final class VimHarness {
         tv.frame = NSRect(x: 0, y: 0, width: scroll.contentSize.width, height: 600)
         tv.vim.pasteboard = Self.pasteboard
         tv.vim.beepsEnabled = false
+        tv.autoPairsOverride = false   // real Vim doesn't close brackets
         Self.pasteboard.clearContents()
         window.makeFirstResponder(tv)
         tv.setText(text)

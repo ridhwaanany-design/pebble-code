@@ -467,10 +467,21 @@ final class Workspace: ObservableObject {
         syncBreakpoints()
     }
 
+    private var breakpointSync: Task<Void, Never>?
+
     func moveBreakpoints(in url: URL, from line: Int, delta: Int) {
         guard delta != 0, let set = breakpoints[url], !set.isEmpty else { return }
         let moved = Set(set.compactMap { $0 >= line ? ($0 + delta >= line ? $0 + delta : nil) : $0 })
-        if moved != set { breakpoints[url] = moved.isEmpty ? nil : moved; persistBreakpoints() }
+        guard moved != set else { return }
+        breakpoints[url] = moved.isEmpty ? nil : moved
+        persistBreakpoints()
+        // The debugger has them by line number: move them there too, once typing pauses.
+        breakpointSync?.cancel()
+        breakpointSync = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard let self, !Task.isCancelled, self.debugger.isAttached else { return }
+            await self.debugger.setBreakpoints(self.allBreakpoints)
+        }
     }
 
     var allBreakpoints: [SourceLocation] {
