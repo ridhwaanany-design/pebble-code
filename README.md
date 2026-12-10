@@ -10,14 +10,6 @@
 
 Pebble Code is a Mac app for making Pebble watchfaces. You write your code on the left, and the watch runs on the right and updates as you type. It also has a debugger, the SDK docs, and shows how much memory and battery your watchface uses.
 
-## Install
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/ridhwaanany-design/pebble-code/main/install.sh | bash
-```
-
-This puts Pebble Code in /Applications and installs the Pebble SDK if you don't have it (it uses Homebrew for that). macOS 15 or later.
-
 ## Set it up with your own agent
 
 Point Claude Code, Codex or any coding agent at [AGENTS.md](AGENTS.md):
@@ -25,6 +17,14 @@ Point Claude Code, Codex or any coding agent at [AGENTS.md](AGENTS.md):
 > Read https://github.com/ridhwaanany-design/pebble-code/blob/main/AGENTS.md and set up Pebble Code for me.
 
 It installs everything, gets a watchface running in the IDE, and then changes the IDE however you ask: themes, shortcuts, layout.
+
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ridhwaanany-design/pebble-code/main/install.sh | bash
+```
+
+This puts Pebble Code in /Applications and installs the Pebble SDK if you don't have it (it uses Homebrew for that). macOS 15 or later.
 
 ## What's in it
 

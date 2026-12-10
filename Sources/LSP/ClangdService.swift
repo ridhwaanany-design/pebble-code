@@ -224,6 +224,16 @@ final class ClangdService {
         }
     }
 
+    /// Sends the latest text again under a new version, for files clangd hasn't reported on since
+    /// their last edit: it then checks them and publishes, so stale errors don't linger.
+    func resyncStale(_ urls: [URL]) {
+        guard ready else { return }
+        for url in urls.filter(Self.handles) {
+            guard let sent = versions[url], (diagnosedVersions[Self.key(url)] ?? 0) < sent, let text = texts[url] else { continue }
+            change(url, text: text)
+        }
+    }
+
     /// For the automation's timing log: each file's sent and diagnosed version.
     func staleness(_ urls: [URL]) -> String {
         urls.filter(Self.handles).map { u in

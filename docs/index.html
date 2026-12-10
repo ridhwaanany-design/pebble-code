@@ -52,7 +52,10 @@
   }
   .lede { margin: 16px auto 0; max-width: 30em; font-size: 21px; color: var(--dim); text-wrap: balance; }
   header .copybox { margin: 36px auto 0; max-width: 890px; text-align: left; }
-  .meta { margin: 14px 0 0; font-size: 13px; color: var(--dim); }
+  .meta { margin: 12px auto 0; max-width: 40em; font-size: 13px; color: var(--dim); text-wrap: balance; }
+  .label { margin: 34px 0 10px; font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); }
+  .label + .copybox { margin-top: 0; }
+  .copybox code.wrap { white-space: normal; overflow-wrap: anywhere; overflow: visible; }
   .gh { display: inline-block; margin-top: 18px; font-size: 15px; font-weight: 500; }
 
   /* Copyable code line */
@@ -205,6 +208,13 @@
   <img src="icon.webp" alt="" width="112" height="112">
   <h1>Pebble Code</h1>
   <p class="lede">A Mac app for making Pebble watchfaces.</p>
+  <p class="label">Tell your coding agent</p>
+  <div class="copybox">
+    <code id="prompt" class="wrap">Read https://github.com/ridhwaanany-design/pebble-code/blob/main/AGENTS.md and set up Pebble Code for me.</code>
+    <button type="button" data-copy="prompt" aria-label="Copy prompt">Copy</button>
+  </div>
+  <p class="meta">Works with Claude Code, Codex or any coding agent. It installs everything and gets a watchface running. Then ask it to change the IDE however you like: themes, shortcuts, layout. <a href="https://github.com/ridhwaanany-design/pebble-code/blob/main/AGENTS.md">What it reads</a></p>
+  <p class="label">Or install it yourself</p>
   <div class="copybox">
     <code id="install">curl -fsSL https://raw.githubusercontent.com/ridhwaanany-design/pebble-code/main/install.sh | bash</code>
     <button type="button" data-copy="install" aria-label="Copy install command">Copy</button>
@@ -292,16 +302,6 @@
       <img data-theme="turbo" src="media/theme-turbo.webp" width="1480" height="920" loading="lazy" aria-hidden="true" alt="Pebble Code in the Turbo theme">
       <img data-theme="classic" src="media/theme-classic.webp" width="1480" height="920" loading="lazy" aria-hidden="true" alt="Pebble Code in the Classic Mac theme">
     </div>
-  </section>
-
-  <section class="col">
-    <h2>Make it yours with your own agent</h2>
-    <p>Point Claude Code, Codex or any coding agent at AGENTS.md. It installs everything and gets a watchface running. Then ask it to change the IDE however you like: themes, shortcuts, layout.</p>
-    <div class="copybox">
-      <code id="prompt">Read https://github.com/ridhwaanany-design/pebble-code/blob/main/AGENTS.md and set up Pebble Code for me.</code>
-      <button type="button" data-copy="prompt" aria-label="Copy prompt">Copy</button>
-    </div>
-    <p><a href="https://github.com/ridhwaanany-design/pebble-code/blob/main/AGENTS.md">Read AGENTS.md</a></p>
   </section>
 
   <section class="col">

@@ -517,7 +517,10 @@ final class Workspace: ObservableObject {
             // (a failed build shows its errors and leaves the running app alone) rather than live
             // preview silently stopping.
             let current = self.clangd.isCurrent(self.openDocuments.map(\.url))
-            if !current { PerfLog.note("live: clangd behind (\(self.clangd.staleness(self.openDocuments.map(\.url)))), building anyway", since: t0) }
+            if !current {
+                PerfLog.note("live: clangd behind (\(self.clangd.staleness(self.openDocuments.map(\.url)))), building anyway", since: t0)
+                self.clangd.resyncStale(self.openDocuments.map(\.url))
+            }
             // Don't rebuild while the code has errors clangd knows about for the text it has checked.
             let liveErrors = self.liveDiagnostics.filter { $0.value.contains { $0.severity == .error } }
             if current, !liveErrors.isEmpty { PerfLog.note("live: errors in \(liveErrors.keys.map(\.lastPathComponent))", since: t0); return }
@@ -597,6 +600,13 @@ final class Workspace: ObservableObject {
         lastBuild = BuildResult(succeeded: ok, duration: Date().timeIntervalSince(started),
                                 errors: all.filter { $0.severity == .error }.count,
                                 warnings: all.filter { $0.severity == .warning }.count)
+        // A clean build of text clangd hasn't reported on yet proves its old errors are gone.
+        if ok {
+            for (url, text) in textAtStart where openDocuments.first(where: { $0.url == url })?.text == text
+                && !clangd.isCurrent([url]) && liveDiagnostics[url]?.contains(where: { $0.severity == .error }) == true {
+                liveDiagnostics[url] = liveDiagnostics[url]?.filter { $0.severity != .error }
+            }
+        }
         if let report = BuildMemoryReport.parse(buildLog, platform: platform.rawValue) { stats.buildReport = report }
         statusText = ok ? "Build Succeeded" : "Build Failed"
         appendConsole(ok ? "Build succeeded in \(String(format: "%.1f", lastBuild!.duration))s\n" : "Build failed\n",
