@@ -54,7 +54,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let last = UserDefaults.standard.string(forKey: "lastProject"),
            FileManager.default.fileExists(atPath: last + "/package.json"),
            ProcessInfo.processInfo.environment["PEBBLECODE_NO_RESTORE"] == nil {
-            Task { @MainActor in Workspace.shared.openProject(URL(fileURLWithPath: last)) }
+            // A folder handed over at launch (`open -a "Pebble Code" <folder>`, Finder) arrives just after
+            // this; give it a moment, and let it win over reopening the last project.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                guard let self, !self.openedRequestedProject else { return }
+                MainActor.assumeIsolated { Workspace.shared.openProject(URL(fileURLWithPath: last)) }
+            }
         }
     }
 
@@ -62,6 +67,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// `open -a "Pebble Code" <folder>`, a folder dropped on the Dock icon, or a file inside a project:
     /// opens the enclosing Pebble project (the folder with package.json), then the file.
+    /// Set when a project folder was handed to the app, so the launch-time restore stands aside.
+    private var openedRequestedProject = false
+
     func application(_ application: NSApplication, open urls: [URL]) {
         guard let url = urls.first?.standardizedFileURL else { return }
         var dir = url
@@ -73,6 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             dir = dir.deletingLastPathComponent()
         }
         guard dir.path != "/" else { return }
+        openedRequestedProject = true
         MainActor.assumeIsolated {
             let ws = Workspace.shared
             if ws.projectURL?.standardizedFileURL != dir { ws.openProject(dir) }
