@@ -18,7 +18,7 @@ struct DebugArea: View {
                 ConsoleView()
             }
         }
-        .background(Color(nsColor: .textBackgroundColor).opacity(0.4))
+        .chrome(.surface, fallback: Color(nsColor: .textBackgroundColor).opacity(0.4))
     }
 }
 
@@ -81,7 +81,7 @@ struct DebugBar: View {
         .font(.system(size: 12))
         .padding(.horizontal, 6)
         .frame(height: 28)
-        .background(.bar)
+        .chrome(.panel, fallback: .bar)
         .animation(.easeInOut(duration: 0.15), value: debugger.state)
     }
 }

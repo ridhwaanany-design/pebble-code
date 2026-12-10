@@ -80,7 +80,7 @@ struct WelcomeView: View {
                 }
             }
             .frame(width: 320)
-            .background(.background.secondary, ignoresSafeAreaEdges: .all)
+            .chrome(.sidebar, fallback: .background.secondary)
         }
     }
 

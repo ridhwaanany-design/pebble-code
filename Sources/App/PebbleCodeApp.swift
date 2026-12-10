@@ -16,6 +16,13 @@ struct PebbleCodeApp: App {
         .defaultSize(width: 1480, height: 920)
         .commands { PebbleCodeCommands(workspace: workspace) }
 
+        Window("Watch Preview", id: "watch-fullscreen") {
+            FullScreenWatchView()
+                .environmentObject(workspace)
+                .frame(minWidth: 500, minHeight: 500)
+        }
+        .defaultSize(width: 1100, height: 900)
+
         Window("Developer Documentation", id: "docs") {
             DocsWindow()
         }
@@ -31,6 +38,11 @@ struct PebbleCodeApp: App {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Writing to a child process that just died (clangd, gdb) must not kill the app.
+        signal(SIGPIPE, SIG_IGN)
+        if let url = Bundle.main.url(forResource: "VT323-Regular", withExtension: "ttf") {
+            CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+        }
         SDKSymbols.shared.load()
         Task { @MainActor in
             let docs = DocsStore.shared
@@ -56,6 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct PebbleCodeCommands: Commands {
     @ObservedObject var workspace: Workspace
     @AppStorage("vimMode") private var vimMode = true
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
@@ -131,6 +144,9 @@ struct PebbleCodeCommands: Commands {
             Button("Up") { workspace.vnc.press(.up) }.keyboardShortcut(.upArrow, modifiers: [.control, .option])
             Button("Select") { workspace.vnc.press(.select) }.keyboardShortcut(.rightArrow, modifiers: [.control, .option])
             Button("Down") { workspace.vnc.press(.down) }.keyboardShortcut(.downArrow, modifiers: [.control, .option])
+            Divider()
+            Button("Full-Screen Preview") { openWindow(id: "watch-fullscreen") }
+                .keyboardShortcut("f", modifiers: [.command, .option])
             Divider()
             Button("Shake (Tap)") { workspace.emulatorCommand(["emu-tap"]) }
             Button("Open App Settings Page") { workspace.emulatorCommand(["emu-app-config"]) }

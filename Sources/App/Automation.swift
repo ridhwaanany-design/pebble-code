@@ -7,7 +7,10 @@ import AppKit
 enum Automation {
     static func install() {
         guard ProcessInfo.processInfo.environment["PEBBLECODE_AUTOMATION"] == "1" else { return }
-        DistributedNotificationCenter.default().addObserver(forName: Notification.Name("dev.pebblecode.automation"), object: nil, queue: .main) { note in
+        // Each instance can listen on its own channel, so a test copy never receives commands meant for another.
+        let channel = ProcessInfo.processInfo.environment["PEBBLECODE_AUTOMATION_CHANNEL"].map { "dev.pebblecode.automation." + $0 }
+            ?? "dev.pebblecode.automation"
+        DistributedNotificationCenter.default().addObserver(forName: Notification.Name(channel), object: nil, queue: .main) { note in
             guard let raw = note.object as? String else { return }
             MainActor.assumeIsolated { handle(raw) }
         }
@@ -19,7 +22,9 @@ enum Automation {
         let parts = raw.split(separator: "|", maxSplits: 1).map(String.init)
         let action = parts[0]
         let arg = parts.count > 1 ? parts[1] : ""
-        let window = NSApp.windows.first { $0.isVisible && $0.canBecomeMain }
+        // The editor window, not e.g. the documentation window that macOS restored on launch.
+        let window = NSApp.windows.first { $0.isVisible && $0.canBecomeMain && focusedEditor($0) != nil }
+            ?? NSApp.windows.first { $0.isVisible && $0.canBecomeMain }
         switch action {
         case "open": ws.openProject(URL(fileURLWithPath: arg))
         case "close": Task { await ws.closeProject() }
@@ -62,6 +67,15 @@ enum Automation {
             NSApp.appearance = arg == "light" ? NSAppearance(named: .aqua) : (arg == "dark" ? NSAppearance(named: .darkAqua) : nil)
         case "vim": UserDefaults.standard.set(arg == "on", forKey: "vimMode")
         case "keys": sendKeys(arg, to: window)
+        case "menu":   // performs the menu item with this title
+            func find(_ menu: NSMenu) -> (NSMenu, Int)? {
+                for (i, item) in menu.items.enumerated() {
+                    if item.title == arg { return (menu, i) }
+                    if let sub = item.submenu, let hit = find(sub) { return hit }
+                }
+                return nil
+            }
+            if let main = NSApp.mainMenu, let (menu, i) = find(main) { menu.performActionForItem(at: i) }
         case "type": focusedEditor(window)?.insertText(arg, replacementRange: focusedEditor(window)!.selectedRange())
         case "complete": focusedEditor(window)?.triggerCompletion(force: true)
         case "consolefilter": ws.consoleFilter = arg

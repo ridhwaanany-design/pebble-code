@@ -6,6 +6,8 @@ struct MainWindow: View {
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @Environment(\.openWindow) private var openWindow
     @State private var hostWindow: NSWindow?
+    @AppStorage("editorTheme") private var themeName = "system"
+    private var palette: IDEPalette? { IDEPalette.current(theme: themeName) }
 
     /// The welcome screen is a compact, centred window (like Xcode's); projects get the full editor size.
     private func fitWindow(animated: Bool) {
@@ -42,7 +44,8 @@ struct MainWindow: View {
             fitWindow(animated: false)
         })
         .onChange(of: workspace.projectURL) { _, _ in fitWindow(animated: true) }
-        .sheet(isPresented: $showNewProject) { NewProjectSheet() }
+        .idePalette(palette)
+        .sheet(isPresented: $showNewProject) { NewProjectSheet().idePalette(palette) }
         .onReceive(NotificationCenter.default.publisher(for: .showNewProject)) { _ in showNewProject = true }
         .onReceive(NotificationCenter.default.publisher(for: .openDocs)) { _ in openWindow(id: "docs") }
     }
@@ -66,6 +69,8 @@ struct MainWindow: View {
         .navigationTitle(workspace.projectName)
         .navigationSubtitle(workspace.currentDocument?.name ?? "")
         .toolbar { MainToolbar() }
+        .toolbarBackground(palette.map { AnyShapeStyle($0.window) } ?? AnyShapeStyle(.bar), for: .windowToolbar)
+        .toolbarBackgroundVisibility(palette == nil ? .automatic : .visible, for: .windowToolbar)
         .onChange(of: workspace.showNavigator) { _, show in
             withAnimation { columnVisibility = show ? .all : .detailOnly }
         }
@@ -89,11 +94,6 @@ struct MainToolbar: ToolbarContent {
             Button { workspace.stop() } label: { Label("Stop", systemImage: "stop.fill") }
                 .help("Stop the app and shut down the emulator (⌘.)")
                 .disabled(workspace.phase == .idle && !workspace.debugger.isAttached)
-        }
-        ToolbarItem(placement: .principal) {
-            ActivityView()
-        }
-        ToolbarItemGroup(placement: .primaryAction) {
             Button { workspace.liveReload.toggle() } label: {
                 Label("Live Preview", systemImage: workspace.liveReload ? "bolt.fill" : "bolt.slash")
                     .foregroundStyle(workspace.liveReload ? Color.accentColor : .secondary)
@@ -107,7 +107,11 @@ struct MainToolbar: ToolbarContent {
                 }
             }
             .help(workspace.breakpointsActive ? "Breakpoints are active (⌘Y)" : "Breakpoints are off (⌘Y)")
-            Spacer()
+        }
+        ToolbarItem(placement: .principal) {
+            ActivityView()
+        }
+        ToolbarItemGroup(placement: .primaryAction) {
             Button { NotificationCenter.default.post(name: .openDocs, object: nil) } label: {
                 Label("Documentation", systemImage: "book")
             }
@@ -132,7 +136,7 @@ struct ActivityView: View {
     var body: some View {
         HStack(spacing: 0) {
             HStack(spacing: 6) {
-                Image(systemName: workspace.projectKind == .alloy ? "curlybraces.square.fill" : "applewatch")
+                Image(systemName: workspace.projectKind == .alloy ? "curlybraces" : "applewatch.watchface")
                     .foregroundStyle(.secondary)
                 Text(workspace.projectName).fontWeight(.medium)
                 Image(systemName: "chevron.compact.right").foregroundStyle(.tertiary)
@@ -145,7 +149,7 @@ struct ActivityView: View {
                         }
                     }
                 } label: {
-                    Label(workspace.platform.watchName, systemImage: workspace.platform.isRound ? "circle" : "app")
+                    Label(workspace.platform.watchName, systemImage: workspace.platform.isRound ? "applewatch.radiowaves.left.and.right" : "applewatch")
                         .labelStyle(.titleAndIcon)
                 }
                 .menuStyle(.borderlessButton)
@@ -185,15 +189,15 @@ struct ActivityView: View {
             .frame(width: 330)
         }
         .font(.system(size: 12))
-        .frame(height: 30)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.quaternary.opacity(0.6)))
+        .frame(height: 26)
+        // No background of our own: the toolbar already draws the capsule (two shapes = double edges).
         .overlay(alignment: .bottom) {
             if workspace.isBusy {
                 ProgressView()
                     .progressViewStyle(.linear)
                     .controlSize(.mini)
-                    .padding(.horizontal, 10)
-                    .offset(y: 1)
+                    .padding(.horizontal, 14)
+                    .offset(y: 2)
                     .tint(.accentColor)
             }
         }

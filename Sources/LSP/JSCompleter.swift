@@ -88,7 +88,8 @@ enum JSCompleter {
         return items
     }
 
-    private static let wordRegex = try! NSRegularExpression(pattern: #"[A-Za-z_$][A-Za-z0-9_$]{2,}"#)
+    /// Names of two or more characters ("id", "el" are variables too).
+    private static let wordRegex = try! NSRegularExpression(pattern: #"[A-Za-z_$][A-Za-z0-9_$]+"#)
 
     static func words(in texts: [String]) -> [String] {
         var set = Set<String>()

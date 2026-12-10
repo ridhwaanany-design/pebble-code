@@ -17,11 +17,30 @@ final class LSPClient {
     func start() throws {
         process.onStdout = { [weak self] data in self?.receive(data) }
         process.onStderr = { _ in }
-        process.onExit = { [weak self] _ in self?.onExit?() }
+        process.onExit = { [weak self] _ in
+            self?.failPending()
+            self?.onExit?()
+        }
         try process.start()
+        // A write that races the server's exit must fail with EPIPE, not kill the app with SIGPIPE.
+        if let stdin = process.process.standardInput as? Pipe {
+            _ = fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        }
     }
 
-    func stop() { process.terminate() }
+    var processIdentifier: Int32 { process.process.processIdentifier }
+
+    func stop() {
+        failPending()
+        process.terminate()
+    }
+
+    /// Answers every outstanding request with nil: the server is gone and never will.
+    private func failPending() {
+        let waiting = pending
+        pending.removeAll()
+        waiting.values.forEach { $0(nil) }
+    }
 
     func request(_ method: String, _ params: [String: Any], completion: @escaping (Any?) -> Void) {
         let id = nextID
@@ -30,10 +49,25 @@ final class LSPClient {
         send(["jsonrpc": "2.0", "id": id, "method": method, "params": params])
     }
 
+    /// Cancelling the calling task answers nil at once and tells the server to drop the request.
     func request(_ method: String, _ params: [String: Any]) async -> Any? {
-        await withCheckedContinuation { cont in
-            request(method, params) { cont.resume(returning: $0) }
+        let id = nextID
+        nextID += 1
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                guard !Task.isCancelled else { cont.resume(returning: nil); return }
+                pending[id] = { cont.resume(returning: $0) }
+                send(["jsonrpc": "2.0", "id": id, "method": method, "params": params])
+            }
+        } onCancel: { [weak self] in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.cancel(id) } }
         }
+    }
+
+    private func cancel(_ id: Int) {
+        guard let reply = pending.removeValue(forKey: id) else { return }
+        reply(nil)
+        notify("$/cancelRequest", ["id": id])
     }
 
     func notify(_ method: String, _ params: [String: Any]) {

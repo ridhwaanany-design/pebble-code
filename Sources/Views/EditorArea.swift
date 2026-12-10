@@ -62,7 +62,7 @@ struct TabBar: View {
             Spacer(minLength: 0)
         }
         .frame(height: 28)
-        .background(.bar)
+        .chrome(.panel, fallback: .bar)
     }
 }
 
@@ -101,7 +101,7 @@ struct JumpBar: View {
         .lineLimit(1)
         .padding(.horizontal, 10)
         .frame(height: 26)
-        .background(.bar)
+        .chrome(.panel, fallback: .bar)
     }
 
     @ViewBuilder private var breakpointHint: some View {
@@ -158,7 +158,7 @@ struct EditorStatusBar: View {
         .foregroundStyle(.secondary)
         .padding(.horizontal, 10)
         .frame(height: 22)
-        .background(.bar)
+        .chrome(.panel, fallback: .bar)
     }
 
     private var modeColor: Color {

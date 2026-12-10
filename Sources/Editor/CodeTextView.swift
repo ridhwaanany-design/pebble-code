@@ -10,6 +10,7 @@ protocol CodeTextViewHost: AnyObject {
     func textView(_ view: CodeTextView, evaluate expression: String) async -> String?
     func textViewVimStatusChanged(_ view: CodeTextView)
     func textView(_ view: CodeTextView, quickHelpFor word: String, at rect: NSRect)
+    func textView(_ view: CodeTextView, signatureHelpAt line: Int, character: Int) async -> SignatureHelp?
 }
 
 final class CodeTextView: NSTextView {
@@ -17,6 +18,7 @@ final class CodeTextView: NSTextView {
     var language: Language = .c
     var theme = EditorTheme.dark { didSet { applyTheme() } }
     let vim = VimEngine()
+    private lazy var effects = TypingEffects(textView: self)
     var vimEnabled: Bool { UserDefaults.standard.object(forKey: "vimMode") as? Bool ?? true }
 
     // Decorations, set by the editor coordinator.
@@ -26,8 +28,15 @@ final class CodeTextView: NSTextView {
     var diagnostics: [Diagnostic] = [] { didSet { if oldValue != diagnostics { refreshDecorations() } } }
 
     private(set) var lineStarts: [Int] = [0]
-    private let completion = CompletionController()
+    /// The indent most recently inserted automatically (Enter, Vim's o/O/cc), for Vim's 'autoindent'.
+    var autoIndentRange: NSRange?
+    let completion = CompletionController()
+    let signatureHelp = SignatureHelpController()
+    private var signatureTask: Task<Void, Never>?
+    private var lastSignature: SignatureHelp?
     private var completionTask: Task<Void, Never>?
+    /// Counts edits, so a completion reply that arrives after the text changed is dropped.
+    private var editCount = 0
     private var highlightPending = false
     private var dataTip: NSPopover?
     private var hoverTimer: Timer?
@@ -78,6 +87,7 @@ final class CodeTextView: NSTextView {
         textContainerInset = NSSize(width: 4, height: 8)
         vim.textView = self
         completion.textView = self
+        signatureHelp.textView = self
         layoutManager?.allowsNonContiguousLayout = false
         let tracking = NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self)
         addTrackingArea(tracking)
@@ -94,7 +104,14 @@ final class CodeTextView: NSTextView {
         enclosingScrollView?.verticalRulerView?.needsDisplay = true
     }
 
+    private var cachedParagraphStyle: (NSFont, NSParagraphStyle)?
     private var paragraphStyle: NSParagraphStyle {
+        if let c = cachedParagraphStyle, c.0 == EditorTheme.font { return c.1 }
+        let p = makeParagraphStyle()
+        cachedParagraphStyle = (EditorTheme.font, p)
+        return p
+    }
+    private func makeParagraphStyle() -> NSParagraphStyle {
         let p = NSMutableParagraphStyle()
         p.lineHeightMultiple = 1.18
         let tab = (" " as NSString).size(withAttributes: [.font: EditorTheme.font]).width * 2
@@ -107,6 +124,7 @@ final class CodeTextView: NSTextView {
 
     func setText(_ text: String) {
         string = text
+        pendingEdit = nil
         recomputeLineStarts()
         textStorage?.addAttribute(.paragraphStyle, value: paragraphStyle, range: NSRange(location: 0, length: (string as NSString).length))
         highlightNow()
@@ -117,24 +135,103 @@ final class CodeTextView: NSTextView {
 
     // MARK: - Highlighting
 
+    /// The file's own functions and types (they get their own colours). Recomputed when typing pauses,
+    /// not per keystroke: finding them means scanning the whole file.
+    private var projectSymbols: SyntaxHighlighter.ProjectSymbols?
+    private var symbolsTimer: Timer?
+
+    private func scheduleSymbolRefresh() {
+        guard language == .c else { return }
+        symbolsTimer?.invalidate()
+        symbolsTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let storage = self.textStorage else { return }
+                let fresh = SyntaxHighlighter.projectSymbols(storage.string)
+                guard let old = self.projectSymbols, fresh.functions != old.functions || fresh.types != old.types else {
+                    self.projectSymbols = fresh; return
+                }
+                self.projectSymbols = fresh
+                // Only characters whose colour changes are touched.
+                SyntaxHighlighter(language: self.language, project: fresh).update(storage, theme: self.theme, from: 0, editEnd: nil)
+            }
+        }
+    }
+
+    /// Full re-colour (load, theme or language change).
     func highlightNow() {
         guard let storage = textStorage else { return }
-        SyntaxHighlighter(language: language).apply(to: storage, theme: theme)
+        projectSymbols = language == .c ? SyntaxHighlighter.projectSymbols(storage.string) : nil
+        SyntaxHighlighter(language: language, project: projectSymbols).apply(to: storage, theme: theme)
         storage.addAttribute(.paragraphStyle, value: paragraphStyle, range: NSRange(location: 0, length: storage.length))
+    }
+
+    /// The span the edits since the last didChangeText touched, in the new text's coordinates.
+    private var pendingEdit: (start: Int, end: Int, count: Int)?
+
+    override func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
+        let ok = super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
+        if ok {
+            effects.willChange(range: affectedCharRange, replacement: replacementString)
+            let replaced = (replacementString as NSString?)?.length ?? 0
+            let delta = replaced - affectedCharRange.length
+            if let p = pendingEdit {
+                let start = min(p.start, affectedCharRange.location)
+                let oldEnd = p.end >= NSMaxRange(affectedCharRange) ? p.end + delta : affectedCharRange.location + replaced
+                pendingEdit = (start, max(oldEnd, affectedCharRange.location + replaced), p.count + 1)
+            } else {
+                pendingEdit = (affectedCharRange.location, affectedCharRange.location + replaced, 1)
+            }
+        }
+        return ok
+    }
+
+    /// Re-colours only what the last edits changed.
+    private func highlightEdit() {
+        guard let storage = textStorage else { return }
+        guard let edit = pendingEdit else { highlightNow(); return }
+        pendingEdit = nil
+        let ns = storage.string as NSString
+        let start = ns.lineRange(for: NSRange(location: min(edit.start, ns.length), length: 0)).location
+        // Pasted or replaced text may carry other attributes: give it the editor's paragraph style.
+        let inserted = NSRange(location: min(edit.start, ns.length), length: max(0, min(edit.end, ns.length) - min(edit.start, ns.length)))
+        if inserted.length > 0 {
+            var eff = NSRange()
+            let p = storage.attribute(.paragraphStyle, at: inserted.location, longestEffectiveRange: &eff, in: inserted) as? NSParagraphStyle
+            if p !== paragraphStyle || NSMaxRange(eff) < NSMaxRange(inserted) {
+                storage.addAttribute(.paragraphStyle, value: paragraphStyle, range: inserted)
+            }
+        }
+        SyntaxHighlighter(language: language, project: projectSymbols).update(storage, theme: theme, from: start, editEnd: min(edit.end, ns.length))
+        scheduleSymbolRefresh()
     }
 
     override func didChangeText() {
         super.didChangeText()
+        editCount += 1
         recomputeLineStarts()
-        highlightNow()
+        highlightEdit()
         host?.textViewDidChange(self)
         refreshDecorations()
+        if vimEnabled { vim.textDidChange() }
+        effects.didChange()
+        if signatureHelp.isVisible { updateSignatureHelp(request: true) }
     }
 
     func recomputeLineStarts() {
+        let ns = (textStorage?.string ?? string) as NSString
+        let n = ns.length
         var starts = [0]
-        let units = Array(string.utf16)
-        for (i, c) in units.enumerated() where c == 10 { starts.append(i + 1) }
+        starts.reserveCapacity(max(16, lineStarts.count + 8))
+        var buffer = [unichar](repeating: 0, count: 8192)
+        var base = 0
+        while base < n {
+            let len = min(8192, n - base)
+            buffer.withUnsafeMutableBufferPointer { b in
+                ns.getCharacters(b.baseAddress!, range: NSRange(location: base, length: len))
+                for i in 0..<len where b[i] == 10 { starts.append(base + i + 1) }
+            }
+            base += len
+        }
         lineStarts = starts
     }
 
@@ -287,11 +384,39 @@ final class CodeTextView: NSTextView {
         enclosingScrollView?.verticalRulerView?.needsDisplay = true
         if !stillSelecting { host?.textViewVimStatusChanged(self) }
         if !stillSelecting, completion.isVisible, !isInsertingCompletion { completion.refilter() }
+        if !stillSelecting, signatureHelp.isVisible { updateSignatureHelp(request: false) }
     }
 
     override func becomeFirstResponder() -> Bool { needsDisplay = true; return super.becomeFirstResponder() }
+
+    // Edit ▸ Undo/Redo reach the window's undo manager through here, so a Vim insert session's
+    // undo group can be closed first (undoing with nested groups open raises).
+    @objc func undo(_ sender: Any?) {
+        vim.suspendInsertUndoGroup()
+        undoManager?.undo()
+    }
+
+    @objc func redo(_ sender: Any?) {
+        vim.suspendInsertUndoGroup()
+        undoManager?.redo()
+    }
+
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        guard let um = undoManager else { return super.validateUserInterfaceItem(item) }
+        if item.action == #selector(undo(_:)) {
+            (item as? NSMenuItem)?.title = um.undoMenuItemTitle
+            return um.canUndo
+        }
+        if item.action == #selector(redo(_:)) {
+            (item as? NSMenuItem)?.title = um.redoMenuItemTitle
+            return um.canRedo
+        }
+        return super.validateUserInterfaceItem(item)
+    }
     override func resignFirstResponder() -> Bool {
-        completion.hide()
+        cancelCompletion()
+        hideSignatureHelp()
+        vim.suspendInsertUndoGroup()
         needsDisplay = true
         return super.resignFirstResponder()
     }
@@ -300,9 +425,19 @@ final class CodeTextView: NSTextView {
 
     override func keyDown(with event: NSEvent) {
         hideDataTip()
-        if completion.isVisible, completion.handle(event) { return }
+        if completion.isVisible {
+            let used = completion.handle(event)
+            // Closed by this key (accepted, Escape): a reply still on its way mustn't reopen it.
+            if !completion.isVisible { completionTask?.cancel() }
+            if used { return }
+        }
+        if signatureHelp.isVisible, event.keyCode == 53, !vimEnabled { hideSignatureHelp(); return }
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if mods.contains(.control), event.charactersIgnoringModifiers == " " {
+            triggerCompletion(force: true); return
+        }
+        // Vim's insert-mode CTRL-N / CTRL-P complete: they open the list (which they then move through).
+        if vimEnabled, vim.mode == .insert, mods.contains(.control), ["n", "p"].contains(event.charactersIgnoringModifiers ?? "") {
             triggerCompletion(force: true); return
         }
         if vimEnabled, vim.handle(event) { return }
@@ -340,10 +475,15 @@ final class CodeTextView: NSTextView {
         }
         super.insertText(string, replacementRange: replacementRange)
         if isInsertingCompletion { return }
+        if s == "(" || s == "," { updateSignatureHelp(request: true, open: true) }
         if let last = s.unicodeScalars.last, s.count == 1 {
-            if CharacterSet.alphanumerics.contains(last) || last == "_" { triggerCompletion(force: false) }
-            else if last == "." || (last == ">" && previousChar(offset: 2) == "-") { triggerCompletion(force: true) }
-            else { completion.hide() }
+            // A name character, or the "." / "->" of a member access, asks for completions.
+            if CharacterSet.alphanumerics.contains(last) || last == "_" || (language == .javascript && last == "$")
+                || last == "." || (last == ">" && previousChar(offset: 2) == "-") {
+                triggerCompletion(force: false)
+            } else {
+                cancelCompletion()
+            }
         }
     }
 
@@ -354,15 +494,30 @@ final class CodeTextView: NSTextView {
     }
 
     override func insertNewline(_ sender: Any?) {
-        completion.hide()
+        cancelCompletion()
         let ns = string as NSString
         let lr = rangeOfLine(currentLine)
         let before = ns.substring(with: NSRange(location: lr.location, length: selectedRange().location - lr.location))
         var indent = String(before.prefix { $0 == " " || $0 == "\t" })
         let trimmed = before.trimmingCharacters(in: .whitespaces)
         if trimmed.hasSuffix("{") || trimmed.hasSuffix("(") || trimmed.hasSuffix("[") { indent += "  " }
+        if vimEnabled, selectedRange().length == 0 {
+            // Vim's 'autoindent': an auto-inserted indent nothing was typed after is removed, and
+            // the text that moves to the new line loses its leading white space.
+            let caret = selectedRange().location
+            var after = caret
+            while after < NSMaxRange(lr), ns.character(at: after) == 32 || ns.character(at: after) == 9 { after += 1 }
+            let unusedIndent = autoIndentRange == lr && caret == NSMaxRange(lr) && lr.length > 0
+            let start = unusedIndent ? lr.location : caret
+            if after > start {
+                replace(NSRange(location: start, length: after - start), with: "")
+                setSelectedRange(NSRange(location: start, length: 0))
+            }
+        }
         super.insertNewline(sender)
         if !indent.isEmpty { insertText(indent, replacementRange: selectedRange()) }
+        let caret = selectedRange().location
+        autoIndentRange = NSRange(location: caret - (indent as NSString).length, length: (indent as NSString).length)
     }
 
     /// Esc / ⌥Esc: show completions, like Xcode (instead of AppKit's word list).
@@ -373,8 +528,10 @@ final class CodeTextView: NSTextView {
     }
 
     override func deleteBackward(_ sender: Any?) {
+        let wasOpen = completion.isVisible
         super.deleteBackward(sender)
-        if completion.isVisible { completion.refilter() }
+        // The shorter name can match things the list didn't have: ask again.
+        if wasOpen { triggerCompletion(force: false) } else { completionTask?.cancel() }
     }
 
     func toggleComment() {
@@ -427,15 +584,25 @@ final class CodeTextView: NSTextView {
 
     // MARK: - Completion
 
+    /// A character of an identifier ("$" too, in JavaScript).
+    func isNameCharacter(_ c: unichar) -> Bool {
+        guard let u = UnicodeScalar(c) else { return false }
+        return CharacterSet.alphanumerics.contains(u) || c == 95 || (language == .javascript && c == 36)
+    }
+
     func wordRangeBeforeCursor() -> NSRange {
         let ns = string as NSString
         var start = selectedRange().location
-        while start > 0 {
-            let c = ns.character(at: start - 1)
-            guard let u = UnicodeScalar(c), CharacterSet.alphanumerics.contains(u) || c == 95 || (language == .javascript && c == 36) else { break }
-            start -= 1
-        }
+        while start > 0, isNameCharacter(ns.character(at: start - 1)) { start -= 1 }
         return NSRange(location: start, length: selectedRange().location - start)
+    }
+
+    /// True right after a "." or "->".
+    private func isMemberAccess(before location: Int) -> Bool {
+        let ns = string as NSString
+        guard location >= 1 else { return false }
+        let c = ns.character(at: location - 1)
+        return c == 46 || (c == 62 && location >= 2 && ns.character(at: location - 2) == 45)
     }
 
     /// For JS, the dotted expression before the cursor ("render.dr").
@@ -453,44 +620,145 @@ final class CodeTextView: NSTextView {
     func triggerCompletion(force: Bool) {
         guard UserDefaults.standard.object(forKey: "autocomplete") as? Bool ?? true || force else { return }
         let word = wordRangeBeforeCursor()
-        if !force && word.length < 2 { completion.hide(); return }
+        let ns = string as NSString
+        if !force {
+            // Suggest from the first letter of a name, or right after "." / "->"; never inside a number.
+            let inNumber = word.length > 0 && (48...57).contains(ns.character(at: word.location))
+            if inNumber || (word.length == 0 && !isMemberAccess(before: word.location)) { cancelCompletion(); return }
+        }
         completionTask?.cancel()
         let loc = selectedRange().location
         let line = self.line(at: loc)
         let character = loc - lineStarts[line - 1]
-        let prefix = language == .javascript ? dottedPrefixBeforeCursor() : (string as NSString).substring(with: word)
+        let prefix = language == .javascript ? dottedPrefixBeforeCursor() : ns.substring(with: word)
+        let edits = editCount
         completionTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(force ? 0 : 60))
             guard let self, !Task.isCancelled, let host = self.host else { return }
             let items = await host.textView(self, completionsFor: prefix, line: line - 1, character: character)
-            guard !Task.isCancelled, self.selectedRange().location == loc else { return }
-            self.completion.show(items: items)
+            // Drop a reply that's no longer about what's on screen: the text changed, the caret moved,
+            // the editor lost focus, or Vim left insert mode.
+            guard !Task.isCancelled, self.editCount == edits, self.selectedRange() == NSRange(location: loc, length: 0),
+                  self.window?.firstResponder === self, !self.vimEnabled || self.vim.mode == .insert else { return }
+            self.completion.show(items: items, anchor: word.location)
         }
     }
 
+    /// Closes the list and drops any reply still on its way.
+    func cancelCompletion() {
+        completionTask?.cancel()
+        completion.hide()
+    }
+
+    /// The text a completion replaces: the whole name around the caret (mid-word too), plus whatever
+    /// before it the server's edit covers (the "." that becomes "->").
+    func completionRange(for item: CompletionItem) -> NSRange {
+        let ns = string as NSString
+        let word = wordRangeBeforeCursor()
+        var end = NSMaxRange(word)
+        while end < ns.length, isNameCharacter(ns.character(at: end)) { end += 1 }
+        var start = word.location
+        if let p = item.editStart, p.line >= 0, p.line < lineStarts.count {
+            let s = lineStarts[p.line] + p.character
+            if s < start, start - s <= 2 { start = s }
+        }
+        return NSRange(location: start, length: end - start)
+    }
+
     func acceptCompletion(_ item: CompletionItem) {
+        completionTask?.cancel()
         isInsertingCompletion = true
         defer { isInsertingCompletion = false }
-        let range = wordRangeBeforeCursor()
+        let range = completionRange(for: item)
         var text = item.insertText
         var caretBack = 0
         let ns = string as NSString
         let nextIsParen = NSMaxRange(range) < ns.length && ns.character(at: NSMaxRange(range)) == 40
         if item.isCallable, !nextIsParen, language == .c || language == .javascript {
-            text += "()"; caretBack = 1
+            // The caret goes between the parentheses, or after them when there's nothing to pass.
+            text += "()"; caretBack = item.takesNoArguments ? 0 : 1
         }
         if shouldChangeText(in: range, replacementString: text) {
             textStorage?.replaceCharacters(in: range, with: text)
             setSelectedRange(NSRange(location: range.location + (text as NSString).length - caretBack, length: 0))
             didChangeText()
         }
+        if item.isCallable, caretBack == 1 || nextIsParen { updateSignatureHelp(request: true, open: true) }
+    }
+
+    // MARK: - Parameter hints
+
+    /// The "(" of the innermost call the caret is inside, and which argument it's on (top-level commas
+    /// before the caret). Strings, chars and comments on the way are skipped; nil outside any call.
+    func enclosingCall() -> (open: Int, argument: Int)? {
+        let ns = string as NSString
+        let caret = selectedRange().location
+        guard selectedRange().length == 0, caret <= ns.length else { return nil }
+        let lowest = max(0, caret - 4000)
+        var depth = 0, commas = 0, i = caret - 1
+        while i >= lowest {
+            let c = ns.character(at: i)
+            switch c {
+            case 34, 39:   // skip back over a string or char literal (they never span lines)
+                var j = i - 1
+                while j >= lowest, ns.character(at: j) != 10, !(ns.character(at: j) == c && (j == 0 || ns.character(at: j - 1) != 92)) { j -= 1 }
+                // No opening quote on this line: this one opens a string still being typed; carry on past it.
+                if j >= lowest, ns.character(at: j) == c { i = j }
+            case 41, 93, 125: depth += 1                                  // ) ] }
+            case 40, 91:                                                  // ( [
+                if depth == 0 { return c == 40 ? (i, commas) : nil }
+                depth -= 1
+            case 123:                                                     // {
+                if depth == 0 { return nil }
+                depth -= 1
+            case 59: if depth == 0 { return nil }                         // ;
+            case 44: if depth == 0 { commas += 1 }                        // ,
+            default: break
+            }
+            i -= 1
+        }
+        return nil
+    }
+
+    /// Shows or refreshes the hint. The argument highlight moves locally at once; clangd's answer
+    /// (exact overloads and types) follows. `open` lets it appear when it isn't already up.
+    func updateSignatureHelp(request: Bool, open: Bool = false) {
+        guard language == .c, !vimEnabled || vim.mode == .insert, let call = enclosingCall() else { hideSignatureHelp(); return }
+        guard open || signatureHelp.isVisible else { return }
+        if var help = lastSignature, signatureHelp.isVisible || open, signatureHelp.callStart == call.open {
+            help.activeParameter = call.argument
+            lastSignature = help
+            signatureHelp.show(help, callStart: call.open)
+        }
+        guard request else { return }
+        let loc = selectedRange().location
+        let l = line(at: loc)
+        let character = loc - lineStarts[l - 1]
+        signatureTask?.cancel()
+        signatureTask = Task { @MainActor [weak self] in
+            guard let self, let host = self.host else { return }
+            let help = await host.textView(self, signatureHelpAt: l - 1, character: character)
+            guard !Task.isCancelled, self.window?.firstResponder === self,
+                  let now = self.enclosingCall(), now.open == call.open else { return }
+            guard var help else { self.hideSignatureHelp(); return }
+            help.activeParameter = now.argument
+            self.lastSignature = help
+            self.signatureHelp.show(help, callStart: now.open)
+        }
+    }
+
+    func hideSignatureHelp() {
+        signatureTask?.cancel()
+        lastSignature = nil
+        signatureHelp.hide()
     }
 
     // MARK: - Mouse
 
     override func mouseDown(with event: NSEvent) {
         hideDataTip()
-        completion.hide()
+        cancelCompletion()
+        hideSignatureHelp()
         if event.modifierFlags.contains(.option) {
             let point = convert(event.locationInWindow, from: nil)
             let idx = characterIndexForInsertion(at: point)

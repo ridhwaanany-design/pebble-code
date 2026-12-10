@@ -26,11 +26,19 @@ struct NavigatorView: View {
             HStack(spacing: 2) {
                 ForEach(Tab.allCases, id: \.self) { t in
                     Button { tab = t } label: {
-                        Image(systemName: tab == t ? t.symbol + ".fill" : t.symbol)
-                            .font(.system(size: 13))
-                            .foregroundStyle(tab == t ? Color.accentColor : .secondary)
-                            .frame(width: 30, height: 24)
-                            .contentShape(Rectangle())
+                        Group {
+                            if t == .breakpoints {
+                                BreakpointGlyph()
+                                    .fill(tab == t ? Color.accentColor : Color.secondary)
+                                    .frame(width: 15, height: 10)
+                            } else {
+                                Image(systemName: tab == t ? t.symbol + ".fill" : t.symbol)
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(tab == t ? Color.accentColor : .secondary)
+                            }
+                        }
+                        .frame(width: 30, height: 24)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .help(t.title)
@@ -45,7 +53,11 @@ struct NavigatorView: View {
             case .breakpoints: BreakpointNavigator()
             }
         }
+        .chrome(.sidebar, fallback: Color.clear)
+        .scrollContentBackground(palette == nil ? .automatic : .hidden)
     }
+
+    @Environment(\.idePalette) private var palette
 }
 
 struct ProjectNavigator: View {

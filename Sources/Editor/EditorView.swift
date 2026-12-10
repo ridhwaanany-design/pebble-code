@@ -31,9 +31,18 @@ struct EditorView: NSViewRepresentable {
         c.show(document)
         guard let tv = c.textView(for: document) else { return }
         let theme = EditorTheme.current(for: nsView.effectiveAppearance)
+        (nsView as? EditorContainerView)?.scanlines = theme.scanlines
         if tv.theme.background != theme.background || c.lastFontSize != EditorTheme.fontSize {
             c.lastFontSize = EditorTheme.fontSize
             tv.theme = theme
+        }
+        if c.appliedRevision[document.url, default: 0] != document.diskRevision {
+            c.appliedRevision[document.url] = document.diskRevision
+            let caret = tv.selectedRange().location
+            tv.setText(document.savedText)
+            let p = min(caret, (tv.string as NSString).length)
+            tv.setSelectedRange(NSRange(location: p, length: 0))
+            tv.scrollRangeToVisible(NSRange(location: p, length: 0))
         }
         tv.breakpointLines = workspace.breakpoints[document.url] ?? []
         tv.breakpointsActive = workspace.breakpointsActive
@@ -62,14 +71,42 @@ struct EditorStatus: Equatable {
 
 final class EditorContainerView: NSView {
     override var isFlipped: Bool { true }
+    private let scanlineView = ScanlineView()
     var current: NSView? {
         didSet {
             oldValue?.removeFromSuperview()
             if let current {
                 current.frame = bounds
                 current.autoresizingMask = [.width, .height]
-                addSubview(current)
+                addSubview(current, positioned: .below, relativeTo: scanlineView.superview == nil ? nil : scanlineView)
             }
+        }
+    }
+    /// CRT scanlines drawn over the editor (retro themes only).
+    var scanlines = false {
+        didSet {
+            guard scanlines != oldValue else { return }
+            if scanlines {
+                scanlineView.frame = bounds
+                scanlineView.autoresizingMask = [.width, .height]
+                addSubview(scanlineView, positioned: .above, relativeTo: nil)
+            } else {
+                scanlineView.removeFromSuperview()
+            }
+        }
+    }
+}
+
+/// Faint horizontal lines every 3 px, like a CRT. Ignores the mouse.
+final class ScanlineView: NSView {
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.black.withAlphaComponent(0.22).setFill()
+        var y = (dirtyRect.minY / 3).rounded(.down) * 3
+        while y < dirtyRect.maxY {
+            NSRect(x: dirtyRect.minX, y: y, width: dirtyRect.width, height: 1).fill()
+            y += 3
         }
     }
 }
@@ -81,6 +118,7 @@ final class EditorCoordinator: NSObject, CodeTextViewHost {
     private var views: [URL: (NSScrollView, CodeTextView)] = [:]
     private var shown: URL?
     var lastNavigation: UUID?
+    var appliedRevision: [URL: Int] = [:]
     var lastFontSize: CGFloat = 0
     var onStatus: ((EditorStatus) -> Void)?
 
@@ -176,13 +214,18 @@ final class EditorCoordinator: NSObject, CodeTextViewHost {
         guard let url = views.first(where: { $0.value.1 === view })?.key else { return [] }
         switch view.language {
         case .c:
-            return await workspace.clangd.completions(url, line: line, character: character)
+            return await workspace.clangd.completions(url, text: view.string, line: line, character: character)
         case .javascript, .json:
             let others = workspace.openDocuments.filter { $0.url != url && $0.language == .javascript }.map(\.text)
             return JSCompleter.completions(prefix: prefix, documentText: view.string, projectTexts: others)
         case .plain:
             return []
         }
+    }
+
+    func textView(_ view: CodeTextView, signatureHelpAt line: Int, character: Int) async -> SignatureHelp? {
+        guard let url = views.first(where: { $0.value.1 === view })?.key, view.language == .c else { return nil }
+        return await workspace.clangd.signatureHelp(url, text: view.string, line: line, character: character)
     }
 
     func textViewJumpToDefinition(_ view: CodeTextView, line: Int, character: Int) {

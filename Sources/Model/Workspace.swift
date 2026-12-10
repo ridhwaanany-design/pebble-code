@@ -21,26 +21,67 @@ final class EditorDocument: ObservableObject, Identifiable, Equatable {
     let language: Language
     let isReadOnly: Bool
     @Published var isDirty = false
+    /// Bumped when the file is reloaded from disk, so the editor replaces its text.
+    @Published private(set) var diskRevision = 0
     private(set) var savedText: String
+    private(set) var diskDate: Date?
     /// The live text, owned by the editor once it has been shown.
     var textProvider: (() -> String)?
     var text: String { textProvider?() ?? savedText }
     var id: URL { url }
     var name: String { url.lastPathComponent }
 
+    /// The file's encoding; non-UTF-8 files are read as Windows-1252/Latin-1 and saved back the same way.
+    private(set) var encoding: String.Encoding = .utf8
+
     init(url: URL, readOnly: Bool = false) {
         self.url = url
         self.language = Language(url: url)
+        var readOnly = readOnly
+        if let text = try? String(contentsOf: url, encoding: .utf8) {
+            self.savedText = text
+        } else if let data = try? Data(contentsOf: url),
+                  let text = String(data: data, encoding: .windowsCP1252) ?? String(data: data, encoding: .isoLatin1) {
+            self.savedText = text
+            self.encoding = String(data: data, encoding: .windowsCP1252) != nil ? .windowsCP1252 : .isoLatin1
+        } else {
+            // Unreadable: show nothing and never write, so the file can't be wiped by an auto-save.
+            self.savedText = ""
+            readOnly = true
+        }
         self.isReadOnly = readOnly
-        self.savedText = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        self.diskDate = Self.modificationDate(url)
+    }
+
+    static func modificationDate(_ url: URL) -> Date? {
+        (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+    }
+
+    /// True when another program (e.g. terminal Vim) has saved the file since we last read or wrote it.
+    var changedOnDisk: Bool {
+        guard let d = Self.modificationDate(url) else { return false }
+        return diskDate.map { d > $0 } ?? true
+    }
+
+    func markDiskSeen() { diskDate = Self.modificationDate(url) }
+
+    /// Takes the file's current contents from disk.
+    func reloadFromDisk() {
+        guard let text = try? String(contentsOf: url, encoding: encoding) else { return }
+        diskDate = Self.modificationDate(url)
+        guard text != self.text else { savedText = text; isDirty = false; return }
+        savedText = text
+        isDirty = false
+        diskRevision += 1
     }
 
     func save() throws {
         guard !isReadOnly, isDirty else { return }
         let t = text
-        try t.write(to: url, atomically: true, encoding: .utf8)
+        try t.write(to: url, atomically: true, encoding: encoding)
         savedText = t
         isDirty = false
+        diskDate = Self.modificationDate(url)
     }
 }
 
@@ -147,6 +188,30 @@ final class Workspace: ObservableObject {
         // Forward nested objects' changes so views that read through the workspace refresh.
         debugger.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &cancellables)
         $liveReload.dropFirst().sink { UserDefaults.standard.set($0, forKey: "liveReload") }.store(in: &cancellables)
+        // Pick up edits made in other editors: check when the app becomes active and every 1.5 s.
+        NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+            .sink { [weak self] _ in self?.checkForExternalChanges() }
+            .store(in: &cancellables)
+        Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()
+            .sink { [weak self] _ in self?.checkForExternalChanges() }
+            .store(in: &cancellables)
+    }
+
+    /// Reloads files another program saved. Unsaved edits here win, with a note in the console.
+    func checkForExternalChanges() {
+        for doc in openDocuments where !doc.isReadOnly && doc.changedOnDisk {
+            if doc.isDirty {
+                doc.markDiskSeen()
+                appendConsole("\(doc.name) changed on disk, but it has unsaved edits here; keeping the editor's version.\n",
+                              source: .ide, level: .warning)
+                continue
+            }
+            doc.reloadFromDisk()
+            buildDiagnostics[doc.url] = nil
+            clangd.change(doc.url, text: doc.savedText)
+            appendConsole("Reloaded \(doc.name): it was changed in another editor.\n", source: .ide)
+            scheduleLiveReload()
+        }
     }
 
     // MARK: - Project
@@ -176,7 +241,9 @@ final class Workspace: ObservableObject {
         vnc.cropSize = platform.screenSize
         vnc.unlitToLit = VNCClient.backlightTable(for: platform.rawValue)
         vnc.start()
-        if emulatorUp {
+        // Test instances (PEBBLECODE_NO_AUTORUN) never touch the emulator another instance is using.
+        let autorun = ProcessInfo.processInfo.environment["PEBBLECODE_NO_AUTORUN"] == nil
+        if autorun && emulatorUp {
             stats.ensureRunning(platform: platform.rawValue, appElf: appElf)
             startLogs()
         }
@@ -185,10 +252,11 @@ final class Workspace: ObservableObject {
             await clangd.start(projectRoot: root, platform: platform.rawValue)
             for doc in openDocuments { clangd.open(doc.url, text: doc.text) }
         }
-        if liveReload && Toolchain.shared.isReady && projectURL == root { run() }
+        if autorun && liveReload && Toolchain.shared.isReady && projectURL == root { run(userInitiated: false) }
     }
 
     func closeProject() async {
+        saveAll()
         await debugger.detach()
         stopLogs()
         stats.stop()
@@ -275,15 +343,39 @@ final class Workspace: ObservableObject {
         navigationRequest = (url.canonical, line, UUID())
     }
 
+    /// Called on every keystroke, so only cheap work happens here; comparing the whole file with the
+    /// saved copy and sending it to clangd wait for a pause in typing (completion and parameter-hint
+    /// requests send clangd the current text themselves, so they never see a stale copy).
     func documentDidChange(_ doc: EditorDocument) {
-        doc.isDirty = doc.text != doc.savedText
-        clangd.change(doc.url, text: doc.text)
+        if !doc.isDirty { doc.isDirty = true }
         // Build errors for this file are stale once it's edited.
         if buildDiagnostics[doc.url] != nil { buildDiagnostics[doc.url] = nil }
+        pendingChanges[doc.url] = doc
+        changeFlush?.invalidate()
+        changeFlush = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.flushPendingChanges() }
+        }
         scheduleLiveReload()
     }
 
+    private var pendingChanges: [URL: EditorDocument] = [:]
+    private var changeFlush: Timer?
+
+    func flushPendingChanges() {
+        changeFlush?.invalidate()
+        changeFlush = nil
+        let docs = pendingChanges.values
+        pendingChanges.removeAll()
+        for doc in docs {
+            let text = doc.text
+            let dirty = text != doc.savedText
+            if doc.isDirty != dirty { doc.isDirty = dirty }
+            clangd.change(doc.url, text: text)
+        }
+    }
+
     func saveAll() {
+        flushPendingChanges()
         for doc in openDocuments where doc.isDirty {
             do { try doc.save() } catch { appendConsole("Couldn't save \(doc.name): \(error.localizedDescription)\n", source: .ide, level: .error) }
         }
@@ -294,10 +386,14 @@ final class Workspace: ObservableObject {
         if liveReload, phase != .idle || emulatorUp { scheduleLiveReload(delay: 0.1) }
     }
 
+    /// Warnings are hidden unless turned on in Settings: only errors that break the build are shown.
+    static var showWarnings: Bool { UserDefaults.standard.bool(forKey: "showWarnings") }
+
     func diagnostics(for url: URL) -> [Diagnostic] {
-        (buildDiagnostics[url] ?? []) + (liveDiagnostics[url] ?? []).filter { live in
+        let all = (buildDiagnostics[url] ?? []) + (liveDiagnostics[url] ?? []).filter { live in
             !(buildDiagnostics[url] ?? []).contains { $0.line == live.line }
         }
+        return Self.showWarnings ? all : all.filter { $0.severity == .error }
     }
 
     var errorCount: Int { allDiagnostics.filter { $0.severity == .error }.count }
@@ -361,50 +457,60 @@ final class Workspace: ObservableObject {
     // MARK: - Build & run
 
     func scheduleLiveReload(delay: TimeInterval = 1.0) {
-        guard liveReload, projectURL != nil, phase != .idle || lastBuild != nil else { return }
+        guard liveReload, ProcessInfo.processInfo.environment["PEBBLECODE_NO_AUTORUN"] == nil, projectURL != nil, phase != .idle || lastBuild != nil else { return }
         liveReloadTask?.cancel()
         liveReloadTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard let self, !Task.isCancelled else { return }
+            self.flushPendingChanges()
+            // Wait until clangd has checked the latest text, so we never build a half-typed line.
+            await self.clangd.waitUntilCurrent(self.openDocuments.map(\.url))
+            guard !Task.isCancelled, self.clangd.isCurrent(self.openDocuments.map(\.url)) else { return }
             // Don't rebuild while the code has errors clangd already knows about.
             let liveErrors = self.liveDiagnostics.values.joined().contains { $0.severity == .error }
             if liveErrors || self.debugger.state == .paused { return }
             self.saveAll()
-            self.run()
+            self.run(userInitiated: false)
         }
     }
 
-    func run() {
+    /// `userInitiated`: ⌘R / the Run button. Background live-preview builds never move the cursor.
+    func run(userInitiated: Bool = true) {
         guard projectURL != nil else { return }
         if isBusy { runAgain = true; return }
-        Task { await runPipeline() }
+        Task { await runPipeline(reveal: userInitiated) }
     }
 
     func buildOnly() {
         guard projectURL != nil, !isBusy else { return }
         Task {
             saveAll()
-            _ = await build()
+            _ = await build(reveal: true)
             if phase == .building { phase = lastBuild?.succeeded == true ? .idle : .failed }
         }
     }
 
-    private func runPipeline() async {
+    private func runPipeline(reveal: Bool) async {
         saveAll()
-        guard await build() else { phase = .failed; return }
+        guard await build(reveal: reveal) else {
+            phase = .failed
+            runAgain = false
+            return
+        }
         await install()
         if runAgain {
             runAgain = false
-            run()
+            run(userInitiated: false)
         }
     }
 
-    private func build() async -> Bool {
+    private func build(reveal: Bool) async -> Bool {
         guard let root = projectURL, let pebble = Toolchain.shared.pebble else {
             alert("Pebble SDK not found", "Install it with: uv tool install pebble-tool && pebble sdk install latest")
             return false
         }
         phase = .building
+        let textAtStart = Dictionary(uniqueKeysWithValues: openDocuments.map { ($0.url, $0.text) })
         statusText = "Building \(projectName)…"
         buildLog = []
         appendConsole("▸ pebble build\(debugBuild && projectKind == .c ? " --debug" : "")\n", source: .build)
@@ -416,13 +522,20 @@ final class Workspace: ObservableObject {
             guard let self else { return }
             self.buildLog.append(line)
             if let d = BuildOutputParser.parse(line, projectRoot: root) {
+                self.lastDiagnosticWasHiddenWarning = d.severity != .error && !Self.showWarnings
                 if !(diags[d.file] ?? []).contains(where: { $0.line == d.line && $0.message == d.message }) {
                     diags[d.file, default: []].append(d)
                 }
-                self.appendConsole(line + "\n", source: .build, level: d.severity == .error ? .error : .warning)
-            } else if !Self.isBuildNoise(line) {
+                if d.severity == .error || Self.showWarnings {
+                    self.appendConsole(line + "\n", source: .build, level: d.severity == .error ? .error : .warning)
+                }
+            } else if !Self.isBuildNoise(line), !self.isHiddenWarningContext(line) {
                 self.appendConsole(line + "\n", source: .build)
             }
+        }
+        // Drop results for files edited while this build ran: their line numbers no longer match.
+        for (url, text) in textAtStart where openDocuments.first(where: { $0.url == url })?.text != text {
+            diags[url] = nil
         }
         buildDiagnostics = diags
         let all = diags.values.joined()
@@ -434,8 +547,17 @@ final class Workspace: ObservableObject {
         statusText = ok ? "Build Succeeded" : "Build Failed"
         appendConsole(ok ? "Build succeeded in \(String(format: "%.1f", lastBuild!.duration))s\n" : "Build failed\n",
                       source: .build, level: ok ? .success : .error)
-        if !ok && !all.isEmpty { revealFirstIssue() }
+        if reveal && !ok && !all.isEmpty { revealFirstIssue() }
         return ok
+    }
+
+    /// Source excerpts gcc prints under a diagnostic ("  11 |  code", "     |  ^~~"); dropped after hidden warnings.
+    private var lastDiagnosticWasHiddenWarning = false
+    private func isHiddenWarningContext(_ line: String) -> Bool {
+        guard lastDiagnosticWasHiddenWarning else { return false }
+        if line.range(of: #"^\s*\d*\s*\|"#, options: .regularExpression) != nil || line.contains("note:") { return true }
+        lastDiagnosticWasHiddenWarning = false
+        return false
     }
 
     /// waf's configure chatter and progress lines; the console keeps errors, memory reports and results.
@@ -623,7 +745,7 @@ final class Workspace: ObservableObject {
         else if let file = origin.split(separator: ":").first, projectHasFile(named: String(file)) {
             source = .app
             text = "\(origin)  \(message)"
-        } else { source = .system; text = "\(origin)  \(message)" }
+        } else { source = .system; text = message }   // the firmware truncates its own file names
         let lower = message.lowercased()
         let level: ConsoleLine.Level = lower.contains("error") || lower.contains("exception") || lower.contains("crash") ? .error
             : (lower.contains("warn") ? .warning : .info)

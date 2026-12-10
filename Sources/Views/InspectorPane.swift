@@ -13,6 +13,7 @@ struct InspectorPane: View {
             .padding(.vertical, 12)
         }
         .scrollIndicators(.automatic)
+        .chrome(.surface, fallback: Color.clear)
     }
 }
 
@@ -23,11 +24,38 @@ struct WatchCanvas: View {
     @ObservedObject var vnc: VNCClient
     @State private var pressed: VNCClient.Button?
     @FocusState private var focused: Bool
+    @Environment(\.openWindow) private var openWindow
+    /// Everything (case, screen, buttons) is laid out this many times bigger: the full-screen preview.
+    var zoom: CGFloat = 1
 
     private var platform: PebblePlatform { workspace.platform }
-    private var scale: CGFloat { platform.isRound ? (platform == .gabbro ? 0.92 : 1.25) : 1.2 }
+    private var scale: CGFloat { (platform.isRound ? (platform == .gabbro ? 0.92 : 1.25) : 1.2) * zoom }
+
+    /// The watch's size at a zoom, so the full-screen view can pick the zoom that fills the screen.
+    static func bodySize(_ platform: PebblePlatform, zoom: CGFloat = 1) -> CGSize {
+        let scale = (platform.isRound ? (platform == .gabbro ? 0.92 : 1.25) : 1.2) * zoom
+        let bezel: CGFloat = (platform.isRound ? 22 : 18) * zoom
+        return CGSize(width: platform.screenSize.width * scale + bezel * 2 + 14 * zoom,
+                      height: platform.screenSize.height * scale + bezel * 2 + (platform.isRound ? 0 : 26 * zoom))
+    }
 
     var body: some View {
+        if zoom > 1 { fullScreenBody } else { cardBody }
+    }
+
+    private var fullScreenBody: some View {
+        watchBody
+            .focusable()
+            .focused($focused)
+            .focusEffectDisabled()
+            .onKeyPress(.upArrow) { press(.up); return .handled }
+            .onKeyPress(.downArrow) { press(.down); return .handled }
+            .onKeyPress(.rightArrow) { press(.select); return .handled }
+            .onKeyPress(.leftArrow) { press(.back); return .handled }
+            .onAppear { focused = true }
+    }
+
+    private var cardBody: some View {
         VStack(spacing: 10) {
             HStack {
                 Text("Live Preview").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
@@ -47,7 +75,7 @@ struct WatchCanvas: View {
             controls
         }
         .padding(12)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.background.secondary))
+        .chrome(.card, fallback: .background.secondary, cornerRadius: 12)
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(focused ? Color.accentColor.opacity(0.5) : .clear, lineWidth: 1.5))
     }
 
@@ -70,25 +98,26 @@ struct WatchCanvas: View {
 
     private var watchBody: some View {
         let screen = screenSize
-        let bezel: CGFloat = platform.isRound ? 22 : 18
-        let bodySize = CGSize(width: screen.width + bezel * 2, height: screen.height + bezel * 2 + (platform.isRound ? 0 : 26))
+        let bezel: CGFloat = (platform.isRound ? 22 : 18) * zoom
+        let bodySize = CGSize(width: screen.width + bezel * 2, height: screen.height + bezel * 2 + (platform.isRound ? 0 : 26 * zoom))
+        let corner = 34 * zoom
         return ZStack {
             // Case
             Group {
                 if platform.isRound {
                     Circle().fill(caseGradient)
                 } else {
-                    RoundedRectangle(cornerRadius: 34, style: .continuous).fill(caseGradient)
+                    RoundedRectangle(cornerRadius: corner, style: .continuous).fill(caseGradient)
                 }
             }
             .frame(width: bodySize.width, height: bodySize.height)
-            .shadow(color: .black.opacity(0.35), radius: 14, y: 8)
+            .shadow(color: .black.opacity(0.35), radius: 14 * zoom, y: 8 * zoom)
             .overlay {
                 Group {
                     if platform.isRound {
                         Circle().strokeBorder(LinearGradient(colors: [.white.opacity(0.22), .clear, .white.opacity(0.06)], startPoint: .top, endPoint: .bottom), lineWidth: 1)
                     } else {
-                        RoundedRectangle(cornerRadius: 34, style: .continuous)
+                        RoundedRectangle(cornerRadius: corner, style: .continuous)
                             .strokeBorder(LinearGradient(colors: [.white.opacity(0.22), .clear, .white.opacity(0.06)], startPoint: .top, endPoint: .bottom), lineWidth: 1)
                     }
                 }
@@ -99,27 +128,27 @@ struct WatchCanvas: View {
                 .frame(width: screen.width, height: screen.height)
                 .clipShape(screenShape)
                 .overlay(screenShape.stroke(.black.opacity(0.6), lineWidth: 1))
-                .offset(y: platform.isRound ? 0 : -6)
+                .offset(y: platform.isRound ? 0 : -6 * zoom)
 
             // Buttons
             HStack {
-                sideButton(.back).offset(x: -4)
+                sideButton(.back).scaleEffect(zoom).offset(x: -4 * zoom)
                 Spacer()
-                VStack(spacing: platform.isRound ? 30 : 34) {
-                    sideButton(.up)
-                    sideButton(.select)
-                    sideButton(.down)
+                VStack(spacing: (platform.isRound ? 30 : 34) * zoom) {
+                    sideButton(.up).scaleEffect(zoom)
+                    sideButton(.select).scaleEffect(zoom)
+                    sideButton(.down).scaleEffect(zoom)
                 }
-                .offset(x: 4)
+                .offset(x: 4 * zoom)
             }
-            .frame(width: bodySize.width + 8)
-            .offset(y: platform.isRound ? 0 : -6)
+            .frame(width: bodySize.width + 8 * zoom)
+            .offset(y: platform.isRound ? 0 : -6 * zoom)
         }
-        .frame(width: bodySize.width + 14, height: bodySize.height)
+        .frame(width: bodySize.width + 14 * zoom, height: bodySize.height)
     }
 
     private var screenShape: AnyShape {
-        platform.isRound ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: 3))
+        platform.isRound ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: 3 * zoom))
     }
 
     private var caseGradient: LinearGradient {
@@ -209,6 +238,8 @@ struct WatchCanvas: View {
                 .help("Shake the watch (accelerometer tap)")
                 .disabled(vnc.status != .connected)
             Menu {
+                Button("Full Screen  ⌥⌘F") { openWindow(id: "watch-fullscreen") }
+                Divider()
                 Button("Use 24-Hour Time") { workspace.emulatorCommand(["emu-time-format", "--format", "24h"]) }
                 Button("Use 12-Hour Time") { workspace.emulatorCommand(["emu-time-format", "--format", "12h"]) }
                 Divider()
@@ -267,5 +298,51 @@ struct WatchSideButton: View {
             .onTapGesture(perform: action)
             .animation(.spring(response: 0.18, dampingFraction: 0.6), value: isPressed)
             .help("\(label) button")
+    }
+}
+
+
+/// The live preview filling the screen, pixel-sharp, to see a face's details. Esc leaves.
+struct FullScreenWatchView: View {
+    @EnvironmentObject var workspace: Workspace
+    @Environment(\.dismiss) private var dismiss
+    @State private var window: NSWindow?
+
+    var body: some View {
+        GeometryReader { geo in
+            let base = WatchCanvas.bodySize(workspace.platform)
+            let fit = min((geo.size.width - 80) / base.width, (geo.size.height - 110) / base.height)
+            VStack(spacing: 18) {
+                Spacer(minLength: 0)
+                WatchCanvas(vnc: workspace.vnc, zoom: max(1.01, fit))
+                Spacer(minLength: 0)
+                HStack(spacing: 14) {
+                    Text("\(workspace.platform.watchName) · \(Int(workspace.platform.screenSize.width))×\(Int(workspace.platform.screenSize.height))")
+                    Text("← → ↑ ↓ press the buttons").foregroundStyle(.tertiary)
+                    Text("esc to exit").foregroundStyle(.tertiary)
+                }
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+                .padding(.bottom, 18)
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+        .background(Color(white: 0.06))
+        .background(WindowAccessor { w in
+            guard window == nil else { return }
+            window = w
+            w.backgroundColor = NSColor(white: 0.06, alpha: 1)
+            w.collectionBehavior.insert(.fullScreenPrimary)
+            guard ProcessInfo.processInfo.environment["PEBBLECODE_NO_FULLSCREEN"] == nil else { return }   // tests
+            DispatchQueue.main.async { if !w.styleMask.contains(.fullScreen) { w.toggleFullScreen(nil) } }
+        })
+        .onExitCommand { close() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { note in
+            if (note.object as? NSWindow) === window { dismiss() }
+        }
+    }
+
+    private func close() {
+        if let window, window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) } else { dismiss() }
     }
 }

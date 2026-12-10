@@ -19,6 +19,80 @@ final class VNCClient: ObservableObject {
     /// (exact, per platform, taken from pebble-tool's screenshot correction).
     var unlitToLit: [UInt8: UInt8] = [33: 85, 66: 170, 100: 255]
 
+    /// How each of the 64 panel colours actually looks on the Pebble's reflective LCD
+    /// (pebble-tool's screenshot colour correction). Index: (r/85)*16 + (g/85)*4 + b/85.
+    static let panelColors: [(UInt8, UInt8, UInt8)] = {
+        var t = [(UInt8, UInt8, UInt8)](repeating: (0, 0, 0), count: 64)
+        t[0] = (0, 0, 0)
+        t[1] = (0, 30, 65)
+        t[2] = (0, 67, 135)
+        t[3] = (0, 104, 202)
+        t[4] = (43, 74, 44)
+        t[5] = (39, 81, 79)
+        t[6] = (22, 99, 141)
+        t[7] = (0, 125, 206)
+        t[8] = (94, 152, 96)
+        t[9] = (92, 155, 114)
+        t[10] = (87, 165, 162)
+        t[11] = (76, 180, 219)
+        t[12] = (142, 227, 145)
+        t[13] = (142, 230, 158)
+        t[14] = (138, 235, 192)
+        t[15] = (132, 245, 241)
+        t[16] = (74, 22, 27)
+        t[17] = (72, 39, 72)
+        t[18] = (64, 72, 138)
+        t[19] = (47, 107, 204)
+        t[20] = (86, 78, 54)
+        t[21] = (84, 84, 84)
+        t[22] = (79, 103, 144)
+        t[23] = (65, 128, 208)
+        t[24] = (117, 154, 100)
+        t[25] = (117, 157, 118)
+        t[26] = (113, 166, 164)
+        t[27] = (105, 181, 221)
+        t[28] = (158, 229, 148)
+        t[29] = (157, 231, 160)
+        t[30] = (155, 236, 194)
+        t[31] = (149, 246, 242)
+        t[32] = (153, 53, 63)
+        t[33] = (152, 62, 90)
+        t[34] = (149, 86, 148)
+        t[35] = (143, 116, 210)
+        t[36] = (157, 91, 77)
+        t[37] = (157, 96, 100)
+        t[38] = (154, 112, 153)
+        t[39] = (149, 135, 213)
+        t[40] = (175, 160, 114)
+        t[41] = (174, 163, 130)
+        t[42] = (171, 171, 171)
+        t[43] = (167, 186, 226)
+        t[44] = (201, 232, 157)
+        t[45] = (201, 234, 167)
+        t[46] = (199, 240, 200)
+        t[47] = (195, 249, 247)
+        t[48] = (227, 84, 98)
+        t[49] = (226, 88, 116)
+        t[50] = (225, 106, 163)
+        t[51] = (222, 131, 220)
+        t[52] = (230, 110, 107)
+        t[53] = (230, 114, 124)
+        t[54] = (227, 127, 167)
+        t[55] = (225, 148, 223)
+        t[56] = (241, 170, 134)
+        t[57] = (241, 173, 147)
+        t[58] = (239, 181, 184)
+        t[59] = (236, 195, 235)
+        t[60] = (255, 238, 171)
+        t[61] = (255, 241, 181)
+        t[62] = (255, 246, 211)
+        t[63] = (255, 255, 255)
+        return t
+    }()
+
+    /// Show colours as the real panel renders them (muted), instead of the raw palette.
+    var panelAccurate: Bool { UserDefaults.standard.object(forKey: "panelAccurateColors") as? Bool ?? true }
+
     static func backlightTable(for platform: String) -> [UInt8: UInt8] {
         switch platform {
         case "emery": [33: 85, 66: 170, 100: 255]
@@ -243,6 +317,20 @@ final class VNCClient: ObservableObject {
             var lut = [UInt8](0...255)
             for (k, v) in unlitToLit { lut[Int(k)] = v }
             for i in 0..<out.count where i & 3 != 3 { out[i] = lut[Int(out[i])] }
+        }
+        if panelAccurate {
+            // Pixels are B,G,R,X. Map each 2-bit-per-channel palette colour to its on-panel appearance;
+            // anything off-palette (e.g. anti-aliasing on other platforms) is left as is.
+            let table = Self.panelColors
+            var i = 0
+            while i + 3 < out.count {
+                let b = out[i], g = out[i + 1], r = out[i + 2]
+                if r % 85 == 0, g % 85 == 0, b % 85 == 0 {
+                    let c = table[Int(r / 85) * 16 + Int(g / 85) * 4 + Int(b / 85)]
+                    out[i] = c.2; out[i + 1] = c.1; out[i + 2] = c.0
+                }
+                i += 4
+            }
         }
         guard let provider = CGDataProvider(data: Data(out) as CFData) else { return nil }
         return CGImage(width: cw, height: ch, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: cw * 4,

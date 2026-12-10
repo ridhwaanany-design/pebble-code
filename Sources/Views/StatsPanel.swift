@@ -68,7 +68,7 @@ struct StatCard<Content: View>: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.background.secondary))
+        .chrome(.card, fallback: .background.secondary, cornerRadius: 12)
     }
 }
 
@@ -136,8 +136,8 @@ struct MemoryCard: View {
                 }
                 Spacer(minLength: 0)
             }
-            Sparkline(values: stats.history.map { Double($0.heapUsed ?? 0) }, color: .green,
-                      maxValue: Double(max(1, stats.history.compactMap(\.heapUsed).max() ?? 1)) * 1.15)
+            Sparkline(values: stats.history.compactMap(\.heapUsed).map(Double.init), color: .green,
+                      maxValue: Double(max(1, stats.history.compactMap(\.heapUsed).max() ?? 1)), autoRange: true)
                 .frame(height: 30)
             if let size = stats.heapSize, let used = stats.heapUsed {
                 CapacityBar(used: Double(used), peak: Double(stats.heapPeak ?? used), total: Double(size), color: .green)
@@ -420,12 +420,22 @@ struct Sparkline: View {
     let values: [Double]
     let color: Color
     let maxValue: Double
+    /// Fit the y-axis to the data (min…max with padding) instead of 0…max, so a steady
+    /// large value draws as a line, not a solid block.
+    var autoRange = false
+
+    private var domain: ClosedRange<Double> {
+        let recent = values.suffix(60)
+        guard autoRange, let lo = recent.min(), let hi = recent.max() else { return 0...max(maxValue, 0.0001) }
+        let pad = max((hi - lo) * 0.3, max(hi * 0.05, 1))
+        return max(0, lo - pad)...(hi + pad)
+    }
 
     var body: some View {
         let points = Array(values.suffix(60).enumerated())
         Chart(points, id: \.offset) { p in
-            AreaMark(x: .value("t", p.offset), y: .value("v", p.element))
-                .foregroundStyle(LinearGradient(colors: [color.opacity(0.35), color.opacity(0.02)], startPoint: .top, endPoint: .bottom))
+            AreaMark(x: .value("t", p.offset), yStart: .value("base", domain.lowerBound), yEnd: .value("v", p.element))
+                .foregroundStyle(LinearGradient(colors: [color.opacity(0.28), color.opacity(0.0)], startPoint: .top, endPoint: .bottom))
                 .interpolationMethod(.monotone)
             LineMark(x: .value("t", p.offset), y: .value("v", p.element))
                 .foregroundStyle(color)
@@ -435,6 +445,6 @@ struct Sparkline: View {
         .chartXAxis(.hidden)
         .chartYAxis(.hidden)
         .chartXScale(domain: 0...59)
-        .chartYScale(domain: 0...max(maxValue, 0.0001))
+        .chartYScale(domain: domain)
     }
 }

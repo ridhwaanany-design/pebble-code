@@ -12,6 +12,24 @@ struct DocSymbol: Identifiable, Hashable {
     let pageURL: String       // canonical page URL (matches DocPage.url)
 }
 
+/// Everything the docs say about one function/type, for completion previews and parameter hints.
+struct SymbolDoc: Equatable {
+    var name: String
+    var signature: String
+    var summary: String
+    var parameters: [(name: String, text: String)]
+    var returns: String
+    var note: String
+    var platforms: [String]
+    var group: String
+
+    static func == (a: SymbolDoc, b: SymbolDoc) -> Bool { a.name == b.name && a.signature == b.signature }
+
+    func parameterText(named name: String) -> String? {
+        parameters.first { $0.name == name }?.text
+    }
+}
+
 struct DocPage: Identifiable, Hashable {
     var id: String { url }
     let url: String           // canonical https URL, ending in "/"
@@ -241,6 +259,96 @@ final class DocsStore: ObservableObject {
     }
 
     func symbols(named name: String) -> [DocSymbol] { symbolsByName[name] ?? [] }
+
+    private var docCache: [String: SymbolDoc] = [:]
+
+    /// The full entry for a symbol: summary, each parameter's description, return value and notes,
+    /// parsed from its reference page. Falls back to the index's signature and brief.
+    func doc(for name: String) -> SymbolDoc? {
+        if let cached = docCache[name] { return cached }
+        let candidates = symbols(named: name)
+        guard let sym = candidates.first(where: { $0.kind != "group" }) ?? candidates.first else { return nil }
+        var doc = SymbolDoc(name: name, signature: sym.signature, summary: sym.brief, parameters: [], returns: "",
+                            note: "", platforms: sym.platforms, group: sym.group)
+        if let page = page(for: sym.pageURL) { Self.fill(&doc, from: page.markdown) }
+        docCache[name] = doc
+        return doc
+    }
+
+    /// Finds the symbol's declaration paragraph in a reference page and reads the block under it.
+    private static func fill(_ doc: inout SymbolDoc, from markdown: String) {
+        let lines = markdown.components(separatedBy: "\n")
+        let escapedName = NSRegularExpression.escapedPattern(for: doc.name)
+        guard let declRe = try? NSRegularExpression(pattern: "\\b\(escapedName)\\s*\\("),
+              let anyDecl = try? NSRegularExpression(pattern: #"^(?:[A-Za-z_]\w*[\s\*]+){1,6}[A-Za-z_]\w*\(.*\)\s*$"#) else { return }
+        func plain(_ s: String) -> String { MarkdownHTML.plain(s).trimmingCharacters(in: .whitespaces) }
+        func isDecl(_ p: String) -> Bool {
+            !p.hasSuffix(".") && !p.contains(". ") && anyDecl.firstMatch(in: p, range: NSRange(location: 0, length: (p as NSString).length)) != nil
+        }
+        let starts = lines.indices.filter { idx in
+            let p = plain(lines[idx])
+            return isDecl(p) && declRe.firstMatch(in: p, range: NSRange(location: 0, length: (p as NSString).length)) != nil
+        }
+        guard !starts.isEmpty else { return }
+        // Some functions are listed more than once on a page; keep the most complete entry.
+        var best: SymbolDoc?
+        for start in starts {
+            var candidate = doc
+            read(&candidate, lines: lines, from: start, plain: plain, isDecl: isDecl)
+            let score = candidate.parameters.count * 1000 + candidate.summary.count + candidate.returns.count
+            let bestScore = best.map { $0.parameters.count * 1000 + $0.summary.count + $0.returns.count } ?? -1
+            if score > bestScore { best = candidate }
+        }
+        if let best { doc = best }
+    }
+
+    private static func read(_ doc: inout SymbolDoc, lines: [String], from start: Int,
+                             plain: (String) -> String, isDecl: (String) -> Bool) {
+        doc.signature = plain(lines[start])
+        var section = "summary"
+        var summary: [String] = [], returns: [String] = [], note: [String] = []
+        var params: [(String, String)] = []
+        var pendingAppendTo: Int?
+        for raw in lines[(start + 1)...] {
+            let p = plain(raw)
+            if raw.hasPrefix("## ") || raw.hasPrefix("# ") || isDecl(p) { break }
+            if raw.hasPrefix("#") {
+                let h = p.trimmingCharacters(in: CharacterSet(charactersIn: "# ")).lowercased()
+                section = h.hasPrefix("param") ? "params" : h.hasPrefix("return") ? "returns" : h.hasPrefix("note") ? "note" : "other"
+                continue
+            }
+            guard !p.isEmpty else { continue }
+            switch section {
+            case "summary": summary.append(p)
+            case "returns": returns.append(p)
+            case "note": note.append(p)
+            case "params":
+                // A parameter name sits alone on an indented line ("  data (out)"), its description follows.
+                let words = p.split(separator: " ")
+                if raw.hasPrefix(" "), let first = words.first, words.count <= 2, first.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }) {
+                    // "rect (in)" then "rect (out)": one parameter, both directions described.
+                    let direction = words.count == 2 ? words[1].trimmingCharacters(in: CharacterSet(charactersIn: "()")) : ""
+                    if let existing = params.lastIndex(where: { $0.0 == String(first) }) {
+                        params[existing].1 += direction.isEmpty ? " " : " \(direction.capitalized): "
+                        pendingAppendTo = existing
+                    } else {
+                        params.append((String(first), direction.isEmpty ? "" : "\(direction.capitalized): "))
+                        pendingAppendTo = params.count - 1
+                    }
+                } else if let target = pendingAppendTo {
+                    let current = params[target].1
+                    params[target].1 += (current.isEmpty || current.hasSuffix(" ") ? "" : " ") + p
+                } else if !params.isEmpty {
+                    params[params.count - 1].1 += (params[params.count - 1].1.isEmpty ? "" : " ") + p
+                }
+            default: break
+            }
+        }
+        if !summary.isEmpty { doc.summary = summary.joined(separator: " ") }
+        doc.returns = returns.joined(separator: " ")
+        doc.note = note.joined(separator: " ")
+        doc.parameters = params.map { (name: $0.0, text: $0.1) }
+    }
 
     struct SearchResults {
         var symbols: [DocSymbol] = []

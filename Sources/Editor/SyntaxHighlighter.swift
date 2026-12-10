@@ -63,20 +63,32 @@ struct SyntaxHighlighter {
                                          "Date", "Promise", "Object", "Array", "String", "Number", "Timer", "Poco",
                                          "XMLHttpRequest", "navigator"]
 
+    typealias ProjectSymbols = (functions: Set<String>, types: Set<String>)
     let language: Language
+    /// The file's own functions and types; computed from the text when not given.
+    var project: ProjectSymbols? = nil
 
     func tokens(in text: String) -> [(NSRange, TokenKind)] {
-        let s = Array(text.utf16)
-        let n = s.count
+        let ns = text as NSString
+        return tokens(in: ns, range: NSRange(location: 0, length: ns.length))
+    }
+
+    /// Lexes `range` of `text` (which should start at a line start, outside any comment); ranges are absolute.
+    func tokens(in text: NSString, range: NSRange) -> [(NSRange, TokenKind)] {
+        let n = range.length
+        var s = [UInt16](repeating: 0, count: n)
+        if n > 0 { s.withUnsafeMutableBufferPointer { text.getCharacters($0.baseAddress!, range: range) } }
+        let base = range.location
         var out: [(NSRange, TokenKind)] = []
         out.reserveCapacity(n / 4)
         let isJS = language == .javascript
         let isJSON = language == .json
         let keywords = isJS ? Self.jsKeywords : Self.cKeywords
         let sdk = SDKSymbols.shared
-        let project = language == .c ? projectSymbols(text) : (functions: Set<String>(), types: Set<String>())
+        let project = language == .c ? (self.project ?? Self.projectSymbols(text as String)) : (functions: Set<String>(), types: Set<String>())
         var i = 0
         var lineStart = true
+        func NSRange(location: Int, length: Int) -> Foundation.NSRange { Foundation.NSRange(location: base + location, length: length) }
 
         @inline(__always) func isIdentStart(_ c: UInt16) -> Bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || (isJS && c == 36) }
         @inline(__always) func isIdent(_ c: UInt16) -> Bool { isIdentStart(c) || (c >= 48 && c <= 57) }
@@ -207,7 +219,7 @@ struct SyntaxHighlighter {
         pattern: #"(?:typedef\s+[^;{]*?\b([A-Za-z_]\w*)\s*;|^\}\s*([A-Za-z_]\w*)\s*;|\b(?:struct|enum|union)\s+([A-Za-z_]\w*))"#,
         options: [.anchorsMatchLines])
 
-    private func projectSymbols(_ text: String) -> (functions: Set<String>, types: Set<String>) {
+    static func projectSymbols(_ text: String) -> ProjectSymbols {
         let ns = text as NSString
         let all = NSRange(location: 0, length: ns.length)
         var fns = Set<String>(), types = Set<String>()
@@ -238,12 +250,123 @@ struct SyntaxHighlighter {
         }
     }
 
+    /// Re-colours after an edit, touching only characters whose colour or font actually changes, so
+    /// the text system re-lays out just those lines (setting attributes on the whole file, even to
+    /// the same values, makes it lay out every line again). Starts at `from`; once past `editEnd`, it
+    /// stops at the first line that already matches (the edit's effect, e.g. an opened comment, ended).
+    func update(_ storage: NSTextStorage, theme: EditorTheme, from: Int, editEnd: Int?) {
+        let length = storage.length
+        guard length > 0 else { return }
+        let ns = storage.string as NSString
+        // Start lexing at the line start, or at the "/*" of a block comment that line is inside.
+        var lexStart = ns.lineRange(for: Foundation.NSRange(location: min(from, length), length: 0)).location
+        if language != .json, lexStart > 0 {
+            let open = ns.range(of: "/*", options: [.literal, .backwards], range: Foundation.NSRange(location: 0, length: lexStart))
+            if open.location != NSNotFound {
+                let close = ns.range(of: "*/", options: .literal, range: Foundation.NSRange(location: open.location + 2, length: lexStart - open.location - 2))
+                if close.location == NSNotFound { lexStart = ns.lineRange(for: Foundation.NSRange(location: open.location, length: 0)).location }
+            }
+        }
+        // A window past the edit is usually enough; if the change runs on past it, lex the rest.
+        if let editEnd {
+            let windowEnd = min(length, ns.lineRange(for: Foundation.NSRange(location: min(editEnd, length), length: 0)).location + 6000)
+            if windowEnd < length {
+                let end = NSMaxRange(ns.lineRange(for: Foundation.NSRange(location: windowEnd, length: 0)))
+                if recolor(storage, ns, theme, from: from, editEnd: editEnd, upTo: end,
+                           tokens: tokens(in: ns, range: Foundation.NSRange(location: lexStart, length: end - lexStart))) { return }
+            }
+        }
+        _ = recolor(storage, ns, theme, from: from, editEnd: editEnd, upTo: length,
+                    tokens: tokens(in: ns, range: Foundation.NSRange(location: lexStart, length: length - lexStart)))
+    }
+
+    /// Applies `all` from `from` on; returns true if it stopped early because the rest already matched.
+    private func recolor(_ storage: NSTextStorage, _ ns: NSString, _ theme: EditorTheme, from: Int, editEnd: Int?,
+                         upTo limit: Int, tokens all: [(NSRange, TokenKind)]) -> Bool {
+        let length = min(limit, storage.length)
+        let font = EditorTheme.font, bold = EditorTheme.boldFont
+        // first token that ends after `from`
+        var lo = 0, hi = all.count
+        while lo < hi { let mid = (lo + hi) / 2; if NSMaxRange(all[mid].0) <= from { lo = mid + 1 } else { hi = mid } }
+        var pos = max(0, min(from, length))
+        if lo < all.count, all[lo].0.location < pos { pos = all[lo].0.location }
+        var idx = lo
+        var changed = false
+        var lineDirty = false
+        var lineHasText = false
+        storage.beginEditing()
+        defer { storage.endEditing() }
+        /// Makes `r` have this colour/font; returns whether anything had to change.
+        func ensure(_ r: NSRange, _ color: NSColor, _ f: NSFont) {
+            var loc = r.location
+            let end = NSMaxRange(r)
+            while loc < end {
+                var eff = NSRange()
+                let attrs = storage.attributes(at: loc, effectiveRange: &eff)
+                let runEnd = min(NSMaxRange(eff), end)
+                if (attrs[.foregroundColor] as? NSColor) !== color || (attrs[.font] as? NSFont) !== f {
+                    if (attrs[.foregroundColor] as? NSColor) != color || (attrs[.font] as? NSFont) != f {
+                        storage.addAttributes([.foregroundColor: color, .font: f], range: NSRange(location: loc, length: runEnd - loc))
+                        lineDirty = true
+                    }
+                }
+                loc = runEnd
+            }
+        }
+        /// Walks plain text between tokens line by line, checking the stop condition at each line end.
+        func plain(_ r: NSRange) -> Bool {
+            var loc = r.location
+            let end = NSMaxRange(r)
+            while loc < end {
+                let nl = ns.range(of: "\n", options: .literal, range: NSRange(location: loc, length: end - loc))
+                let stop = nl.location == NSNotFound ? end : nl.location + 1
+                let piece = NSRange(location: loc, length: stop - loc)
+                ensure(piece, theme.text, font)
+                if !lineHasText, ns.substring(with: piece).contains(where: { !$0.isWhitespace }) { lineHasText = true }
+                if nl.location != NSNotFound {
+                    if lineDirty { changed = true }
+                    // A whole line past the edit that needed nothing: the rest is already right.
+                    if let editEnd, loc > editEnd || nl.location >= editEnd, !lineDirty, lineHasText, nl.location > max(from, editEnd) { return true }
+                    lineDirty = false
+                    lineHasText = false
+                }
+                loc = stop
+            }
+            return false
+        }
+        while idx < all.count {
+            let (r, kind) = all[idx]
+            guard NSMaxRange(r) <= length else { break }
+            if r.location > pos, plain(NSRange(location: pos, length: r.location - pos)) { return true }
+            let start = max(r.location, pos)
+            if NSMaxRange(r) > start {
+                ensure(NSRange(location: start, length: NSMaxRange(r) - start), color(kind, theme), kind == .keyword ? bold : font)
+                lineHasText = true
+            }
+            pos = max(pos, NSMaxRange(r))
+            idx += 1
+        }
+        // Plain text after the last token: only up to where this lexing reached.
+        if pos < length, plain(NSRange(location: pos, length: length - pos)) { return true }
+        _ = changed
+        return false
+    }
+
     func apply(to storage: NSTextStorage, theme: EditorTheme) {
         let full = NSRange(location: 0, length: storage.length)
         let font = EditorTheme.font
         let bold = EditorTheme.boldFont
         storage.beginEditing()
         storage.addAttributes([.foregroundColor: theme.text, .font: font], range: full)
+        if let glow = theme.glow {
+            let shadow = NSShadow()
+            shadow.shadowColor = glow
+            shadow.shadowBlurRadius = 3.5
+            shadow.shadowOffset = .zero
+            storage.addAttribute(.shadow, value: shadow, range: full)
+        } else {
+            storage.removeAttribute(.shadow, range: full)
+        }
         for (range, kind) in tokens(in: storage.string) where NSMaxRange(range) <= storage.length {
             storage.addAttribute(.foregroundColor, value: color(kind, theme), range: range)
             if kind == .keyword { storage.addAttribute(.font, value: bold, range: range) }

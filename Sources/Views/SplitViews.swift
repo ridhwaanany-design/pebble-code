@@ -77,11 +77,12 @@ struct SplitHandle: View {
     enum Axis { case horizontal, vertical }
     let axis: Axis
     @State private var hovering = false
+    @Environment(\.idePalette) private var palette
 
     var body: some View {
         ZStack {
             Rectangle()
-                .fill(Color(nsColor: .separatorColor))
+                .fill(palette?.separator ?? Color(nsColor: .separatorColor))
                 .frame(width: axis == .horizontal ? 1 : nil, height: axis == .vertical ? 1 : nil)
         }
         .frame(width: axis == .horizontal ? 7 : nil, height: axis == .vertical ? 7 : nil)
