@@ -6,7 +6,7 @@
 
 <p align="center"><a href="https://ridhwaanany-design.github.io/pebble-code/">Website</a></p>
 
-<p align="center"><img src="docs/screenshot.png" alt="Pebble Code editing a watchface with the live watch preview and stats"></p>
+<p align="center"><img src="docs/screenshot.png" alt="Pebble Code editing an analog watchface, running on a round Pebble beside the code, with live CPU, heap and energy stats"></p>
 
 Pebble Code is a Mac app for making Pebble watchfaces. You write your code on the left, and the watch runs on the right and updates as you type. It also has a debugger, the SDK docs, and shows how much memory and battery your watchface uses.
 
@@ -39,7 +39,7 @@ This puts Pebble Code in /Applications and installs the Pebble SDK if you don't 
 - **Documentation**: the whole Pebble SDK reference and guides with search, available offline. ⌥‑click any SDK function in the editor for Quick Help.
 - **C and JavaScript**: C watchfaces, C with PebbleKit JS on the phone, and Alloy watchfaces in JavaScript. Output from each appears in the console with a label.
 
-<p align="center"><img src="docs/debugger.png" alt="Paused at a breakpoint with the call stack and variables"></p>
+<p align="center"><img src="docs/debugger.png" alt="Paused at a breakpoint in the tick handler, with the call stack and the time struct's fields expanded"></p>
 <p align="center"><img src="docs/documentation.png" alt="The offline SDK documentation"></p>
 
 ## Build from source
